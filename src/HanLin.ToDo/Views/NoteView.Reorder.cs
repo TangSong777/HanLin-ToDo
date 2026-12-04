@@ -26,7 +26,6 @@ internal sealed partial class NoteView
     private readonly Canvas taskDragLayer = new() { IsHitTestVisible = false, ClipToBounds = true };
     private TodoItem? draggedTask;
     private TaskDragPreview? taskDragPreview;
-    private DropLocation? dropLocation;
     private int dragDestination;
     private Point dragOrigin;
     private Vector dragGrabOffset;
@@ -57,9 +56,11 @@ internal sealed partial class NoteView
                 return;
             if (!args.Canceled && taskDragPreview is not null)
                 ContinueTaskDrag();
-            var destination = args.Canceled ? null : dropLocation;
-            if (destination is { } target)
-                MoveTask(item, target, preview: taskDragPreview);
+            if (!args.Canceled && taskDragPreview is { } preview && dragDestination != preview.OriginalIndex)
+            {
+                var target = new DropLocation(preview.Group[dragDestination], dragDestination > preview.OriginalIndex);
+                MoveTask(item, target, preview: preview);
+            }
             else
                 ClearTaskDrag(animateReset: true);
         };
@@ -94,13 +95,13 @@ internal sealed partial class NoteView
             dragDestination = preview.OriginalIndex;
             taskDragLayer.Children.Insert(0, preview.Ghost);
             Ui.Fade(source.Face, source.Face.Opacity, 0, Ui.FastMotion);
-            taskReorderTimer.Start();
         }
 
         double left = TaskRowBounds(source.Face).Left;
         preview.Position.X = Math.Clamp(cursor.X - dragGrabOffset.X, left - 8, left + 8);
         preview.Position.Y = cursor.Y - dragGrabOffset.Y;
-        ShowDropLocation(IsNearTaskViewport(cursor) ? FindDropLocation(preview, cursor.Y) : null);
+        ShowDragDestination(preview, IsNearTaskViewport(cursor) ? FindDragDestination(preview, cursor.Y) : preview.OriginalIndex);
+        taskReorderTimer.IsEnabled = TaskDragScrollStep(cursor) != 0;
     }
 
     private TaskDragPreview CreateTaskDragPreview(TodoItem item, Border row)
@@ -153,12 +154,10 @@ internal sealed partial class NoteView
             row.ActualHeight + row.Margin.Top + row.Margin.Bottom);
     }
 
-    private DropLocation? FindDropLocation(TaskDragPreview preview, double y)
+    private int FindDragDestination(TaskDragPreview preview, double y)
     {
         // The displayed group is ordered top to bottom. Find the first midpoint below the cursor.
         var group = preview.Group;
-        if (group.Length < 2)
-            return null;
         int first = 0;
         int last = group.Length;
         while (first < last)
@@ -171,9 +170,7 @@ internal sealed partial class NoteView
                 first = middle + 1;
         }
 
-        if (first == preview.OriginalIndex || first == preview.OriginalIndex + 1)
-            return null;
-        return first < group.Length ? new(group[first], false) : new(group[^1], true);
+        return first - (first > preview.OriginalIndex ? 1 : 0);
     }
 
     private Rect TaskRowBounds(Border row)
@@ -190,24 +187,26 @@ internal sealed partial class NoteView
 
     private void ScrollTaskDrag()
     {
-        Point cursor = Mouse.GetPosition(taskDragLayer);
-        if (!IsNearTaskViewport(cursor))
+        double step = TaskDragScrollStep(Mouse.GetPosition(taskDragLayer));
+        if (step == 0)
+        {
+            taskReorderTimer.Stop();
             return;
+        }
+        taskScroll.ScrollToVerticalOffset(Math.Clamp(taskScroll.VerticalOffset + step, 0, taskScroll.ScrollableHeight));
+    }
+
+    private double TaskDragScrollStep(Point cursor)
+    {
         double viewport = taskDragLayer.ActualHeight;
-        if (viewport <= 0)
-            return;
+        if (viewport <= 0 || !IsNearTaskViewport(cursor))
+            return 0;
         double edge = Math.Min(44, viewport / 3);
-        double offset = taskScroll.VerticalOffset;
-        double step = 0;
-        if (cursor.Y < edge && offset > 0)
-            step = -ScrollStep(cursor.Y, edge);
-        else if (cursor.Y > viewport - edge && offset < taskScroll.ScrollableHeight)
-            step = ScrollStep(viewport - cursor.Y, edge);
-        if (Math.Abs(step) < 0.01)
-            return;
-        double next = Math.Clamp(offset + step, 0, taskScroll.ScrollableHeight);
-        if (Math.Abs(next - offset) > 0.01)
-            taskScroll.ScrollToVerticalOffset(next);
+        if (cursor.Y < edge && taskScroll.VerticalOffset > 0)
+            return -ScrollStep(cursor.Y, edge);
+        if (cursor.Y > viewport - edge && taskScroll.VerticalOffset < taskScroll.ScrollableHeight)
+            return ScrollStep(viewport - cursor.Y, edge);
+        return 0;
     }
 
     // Scrolling ramps up as the cursor approaches the edge, so long lists stay reachable.
@@ -217,22 +216,13 @@ internal sealed partial class NoteView
         return 2 + 9 * closeness;
     }
 
-    private void ShowDropLocation(DropLocation? location)
+    private void ShowDragDestination(TaskDragPreview preview, int destination)
     {
-        if (dropLocation == location || taskDragPreview is not { } preview)
-            return;
-        dropLocation = location;
-        int origin = preview.OriginalIndex;
-        int destination = origin;
-        if (location is { } target)
-        {
-            int slot = Array.IndexOf(preview.Group, target.Item) + (target.After ? 1 : 0);
-            destination = slot - (slot > origin ? 1 : 0);
-        }
         int previous = dragDestination;
-        dragDestination = destination;
         if (previous == destination)
             return;
+        dragDestination = destination;
+        int origin = preview.OriginalIndex;
         bool animate = Ui.MotionEnabled;
         // Only the rows between the two destinations change their offsets.
         for (int i = Math.Min(previous, destination); i <= Math.Max(previous, destination); i++)
@@ -276,7 +266,6 @@ internal sealed partial class NoteView
     private void ClearTaskDrag(bool animateReset = false)
     {
         taskReorderTimer.Stop();
-        dropLocation = null;
         TaskRow? row = draggedTask is { } item ? taskRows.GetValueOrDefault(item) : null;
         draggedTask = null;
         if (taskDragPreview is { } preview)
@@ -360,5 +349,5 @@ internal sealed partial class NoteView
     }
 
     private static bool InSameOrderGroup(TodoItem first, TodoItem second) =>
-        first.Done == second.Done && first.Details.Pinned == second.Details.Pinned;
+        first.Done == second.Done;
 }

@@ -3,7 +3,6 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Windows;
@@ -18,96 +17,66 @@ namespace HanLin.ToDo;
 internal sealed partial class NoteView
 {
     private const int AttachmentLimit = 50;
-    private readonly HashSet<string> freshAttachments = [];
     private Border? attachmentHover;
     private DispatcherOperation? attachmentLeave;
     public Func<TodoFile, string, string?>? AttachmentRenameRequested { get; set; }
 
-    private FrameworkElement CreateAttachmentBadge(TodoItem item)
+    private void AddInlineAttachments(StackPanel content, TodoFile[] files, string[] links)
     {
-        var files = item.Details.Files ?? [];
-        if (files.Length == 0)
-            return new Border { Visibility = Visibility.Collapsed };
-
-        var content = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        FrameworkElement glyph = Ui.Glyph("paperclip");
-        glyph.Width = glyph.Height = 11;
-        content.Children.Add(glyph);
-        if (files.Length > 1)
+        var title = Ui.Text("附件", 11, "MutedBrush");
+        title.Margin = new Thickness(0, content.Children.Count > 0 ? 8 : 0, 0, 2);
+        content.Children.Add(title);
+        foreach (var file in files)
+            AddFile(file.Name, AttachmentStore.FullPath(Workspace, file));
+        foreach (string link in links)
         {
-            TextBlock count = Ui.Text(files.Length.ToString(CultureInfo.InvariantCulture), 10, "MutedBrush");
-            count.Margin = new Thickness(2, 0, 0, 0);
-            content.Children.Add(count);
+            bool web = TaskDetailsEditor.TryMakeLink(link, out string address);
+            AddFile(web ? link : System.IO.Path.GetFileName(link), web ? address : link, web);
         }
 
-        bool missing = files.Any(file => !AttachmentStore.Exists(Workspace, file));
-        var badge = new Border
+        void AddFile(string name, string path, bool web = false)
         {
-            Child = content,
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(3, 1, 3, 1),
-            Margin = new Thickness(1, 0, 0, 0),
-            Background = Brushes.Transparent,
-            Cursor = Cursors.Hand,
-            VerticalAlignment = VerticalAlignment.Center,
-            ToolTip = AttachmentTip(files, missing)
-        };
-        badge.Opacity = missing ? 0.4 : item.Done ? 0.55 : 1;
-        AutomationProperties.SetName(badge, files.Length + " 个附件");
-        badge.MouseLeftButtonUp += (_, args) =>
-        {
-            args.Handled = true;
-            if (selecting)
-                return;
-            OpenAttachments(item, badge);
-        };
-        badge.ContextMenu = BuildAttachmentMenu(item);
-        if (item.Details.Id is { } id && freshAttachments.Remove(id))
-            Ui.PopIn(badge);
-        return badge;
-    }
+            bool exists = web || File.Exists(path);
+            var label = Ui.Text(name, Math.Max(12, settings.Theme.Size - 1), exists ? "InkBrush" : "OverdueBrush");
+            label.TextWrapping = TextWrapping.Wrap;
+            var glyph = Ui.Glyph("paperclip");
+            glyph.Width = glyph.Height = 11;
+            glyph.Margin = new Thickness(0, 0, 5, 0);
+            var caption = new DockPanel();
+            DockPanel.SetDock(glyph, Dock.Left);
+            caption.Children.Add(glyph);
+            caption.Children.Add(label);
 
-    private static string AttachmentTip(TodoFile[] files, bool missing)
-    {
-        string list = string.Join("\n", files.Select(file => file.Name));
-        return missing ? list + "\n\n有副本已丢失，右键可以重新定位" : list;
-    }
-
-    private void OpenAttachments(TodoItem item, FrameworkElement target)
-    {
-        var files = item.Details.Files ?? [];
-        if (files.Length == 0)
-            return;
-        if (files.Length == 1)
-        {
-            string path = AttachmentStore.FullPath(Workspace, files[0]);
-            OpenAttachment(path, files[0].Name);
-            return;
+            var button = Ui.Button("打开附件 " + name, () => OpenAttachment(path, name, web));
+            button.Content = caption;
+            button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            button.Padding = new Thickness(2, 2, 3, 2);
+            button.MinHeight = 24;
+            button.ToolTip = exists ? name : name + "\n找不到附件";
+            button.Cursor = Cursors.Hand;
+            content.Children.Add(button);
         }
-        var menu = BuildAttachmentMenu(item);
-        menu.PlacementTarget = target;
-        menu.IsOpen = true;
     }
 
-    private ContextMenu BuildAttachmentMenu(TodoItem item)
+    private void AddAttachmentMenuItems(ContextMenu menu, TodoItem item)
     {
-        var menu = CreateMenu();
-        menu.MaxWidth = 276;
         var files = item.Details.Files ?? [];
         foreach (var file in files)
             menu.Items.Add(BuildAttachmentEntry(item, file, menu));
-        menu.Items.Add(MenuDivider());
-        // 三个文件动作收进子菜单，主菜单保持短小。
-        var filesMenu = MenuBranch("文件操作", "search");
-        filesMenu.Items.Add(Menu("在文件夹中显示", () => RevealAttachments(files), icon: "search"));
-        filesMenu.Items.Add(Menu("复制文件路径", () => CopyAttachmentPaths(files), icon: "copy"));
-        filesMenu.Items.Add(Menu("重新定位…", () => RelocateAttachment(item), icon: "pencil"));
-        menu.Items.Add(filesMenu);
+        if (files.Length > 0)
+        {
+            menu.Items.Add(Menu("在文件夹中显示", () => RevealAttachments(files), icon: "search"));
+            var filesMenu = MenuBranch("文件操作", "dots");
+            filesMenu.Items.Add(Menu("复制文件路径", () => CopyAttachmentPaths(files), icon: "copy"));
+            filesMenu.Items.Add(Menu("重新定位…", () => RelocateAttachment(item), icon: "pencil"));
+            menu.Items.Add(filesMenu);
+        }
         menu.Items.Add(Menu("添加附件…", () => BrowseAttachments(item), icon: "plus"));
+        if (files.Length == 0)
+            return;
         var remove = Menu("移除全部附件…", () => RemoveAttachments(item), icon: "trash");
         remove.SetResourceReference(Control.ForegroundProperty, "OverdueBrush");
         menu.Items.Add(remove);
-        return menu;
     }
 
     // 附件行右侧自带删除按钮：只移除这一条，且先弹自绘确认框。
@@ -189,9 +158,9 @@ internal sealed partial class NoteView
         return entry;
     }
 
-    private void OpenAttachment(string path, string name)
+    private void OpenAttachment(string path, string name, bool web = false)
     {
-        if (!File.Exists(path))
+        if (!web && !File.Exists(path))
         {
             ShowNotice("找不到 " + name);
             return;
@@ -437,9 +406,8 @@ internal sealed partial class NoteView
             return;
         }
         var merged = existing.Concat(added).ToArray();
-        if (item.Details.Id is { } id)
-            freshAttachments.Add(id);
-        DetailsRequested?.Invoke(item, details => details with { Files = merged });
+        if (DetailsRequested is null || DetailsRequested(item, details => details with { Files = merged }) is not null)
+            return;
         ShowNotice("已添加 " + added.Count + " 个附件");
     }
 }

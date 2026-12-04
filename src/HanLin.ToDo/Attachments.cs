@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -6,7 +7,7 @@ using System.Security.Cryptography;
 
 namespace HanLin.ToDo;
 
-// 附件一律复制进工作目录的 Attachments 文件夹，原文件移动或删除后副本仍在。
+// 附件副本保存在工作目录内，原文件移动或删除后副本仍在。
 internal sealed record TodoFile
 {
     public string Name { get; init; } = "";
@@ -16,11 +17,18 @@ internal sealed record TodoFile
     public DateTime Added { get; init; }
 }
 
+internal sealed class WorkspaceAttachmentException(string message) : IOException(message);
+
 internal static class AttachmentStore
 {
     public const string FolderName = "Attachments";
+    public const string ArchiveFolderName = "归档";
 
     public static string Root(string directory) => Path.Combine(directory, FolderName);
+    private static string ArchiveRoot(string directory) => Root(Path.Combine(directory, ArchiveFolderName));
+
+    private static bool IsInside(string root, string path) =>
+        path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
 
     public static string FullPath(string directory, TodoFile file)
     {
@@ -30,19 +38,77 @@ internal static class AttachmentStore
 
     public static bool Exists(string directory, TodoFile file) => File.Exists(FullPath(directory, file));
 
+    public static void CopyWorkspaceReferences(string source, string destination, TodoSnapshot snapshot)
+    {
+        destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
+        var copies = TaskFile.AttachmentLinks(snapshot)
+            .Where(file => file is not null && !string.IsNullOrEmpty(file.RelativePath) &&
+                !Path.IsPathRooted(file.RelativePath))
+            .Select(file => ManagedCopy(source, file))
+            .OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(path => (Source: new FileInfo(path), Target: Path.Combine(destination, Path.GetRelativePath(source, path))))
+            .ToArray();
+
+        foreach (var (file, target) in copies)
+            CheckWorkspaceDestination(destination, file, target);
+
+        foreach (var (file, target) in copies)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            if (CheckWorkspaceDestination(destination, file, target))
+                continue;
+            AtomicFile.CopyIfMissing(file.FullName, target);
+            if (!CheckWorkspaceDestination(destination, file, target))
+                throw new WorkspaceAttachmentException($"附件副本无法复制：{file.Name}");
+        }
+    }
+
+    private static bool CheckWorkspaceDestination(string root, FileInfo source, string path)
+    {
+        // Managed attachments may be in subfolders. Keep the copy inside the destination
+        // even if an existing Attachments folder or child is a Windows junction.
+        for (string? parent = Path.GetDirectoryName(path); parent is not null &&
+             !string.Equals(parent, root, StringComparison.OrdinalIgnoreCase); parent = Path.GetDirectoryName(parent))
+        {
+            if (GetExistingAttributes(parent) is { } attributes &&
+                (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                throw new WorkspaceAttachmentException("附件目录已被其他文件占用或指向外部位置。");
+        }
+        if (GetExistingAttributes(path) is not { } entry)
+            return false;
+        if ((entry & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+            !SameFileContents(path, source))
+            throw new WorkspaceAttachmentException($"新工作目录已有同名且内容不同的附件：{source.Name}");
+        return true;
+    }
+
+    private static FileAttributes? GetExistingAttributes(string path)
+    {
+        try { return File.GetAttributes(path); }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return null; }
+    }
+
+    public static void CheckArchiveEntry(string path, FileAttributes expected = 0)
+    {
+        if (GetExistingAttributes(path) is { } attributes &&
+            (attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != expected)
+            throw new WorkspaceAttachmentException("归档位置已被其他文件占用或指向外部位置。");
+    }
+
     public static string? ManagedCopy(string directory, TodoFile file)
     {
         try
         {
-            string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Root(directory)));
+            string workspace = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
             string path = Path.GetFullPath(FullPath(directory, file));
-            if (!path.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
+            if ((!IsInside(Root(workspace), path) && !IsInside(ArchiveRoot(workspace), path)) || !File.Exists(path))
                 return null;
             for (string? current = path; current is not null; current = Path.GetDirectoryName(current))
             {
                 if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
                     return null;
-                if (string.Equals(current, root, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(Path.GetDirectoryName(current), workspace, StringComparison.OrdinalIgnoreCase))
                     return path;
             }
             return null;
@@ -50,6 +116,57 @@ internal static class AttachmentStore
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             return null;
+        }
+    }
+
+    public static string? ArchiveSource(string directory, TodoFile file, bool archived)
+    {
+        string workspace = Path.GetFullPath(directory);
+        string sourceRoot = archived ? Root(workspace) : ArchiveRoot(workspace);
+        string? path = ResolvedPath(workspace, file);
+        return path is not null && IsInside(sourceRoot, path) ? ManagedCopy(workspace, file) : null;
+    }
+
+    public static string StageArchiveCopy(string directory, string sourcePath, bool archived, ISet<string> referenced)
+    {
+        string workspace = Path.GetFullPath(directory);
+        string root = archived ? ArchiveRoot(workspace) : Root(workspace);
+        CheckArchiveEntry(root, FileAttributes.Directory);
+        var source = new FileInfo(sourcePath);
+        string name = Path.GetFileNameWithoutExtension(source.Name);
+        string extension = source.Extension;
+        for (int index = 1; ; index++)
+        {
+            string target = Path.Combine(root, index == 1 ? source.Name : $"{name} ({index}){extension}");
+            if (referenced.Contains(target) || Directory.Exists(target) ||
+                (File.Exists(target) && !SameFileContents(target, source)))
+                continue;
+            bool exists = CheckWorkspaceDestination(workspace, source, target);
+            if (!exists)
+            {
+                Directory.CreateDirectory(root);
+                AtomicFile.CopyIfMissing(sourcePath, target);
+                if (!CheckWorkspaceDestination(workspace, source, target))
+                    throw new WorkspaceAttachmentException($"附件副本无法复制：{source.Name}");
+            }
+            return target;
+        }
+    }
+
+    public static void RemoveMovedCopy(string directory, TodoFile previous, TodoFile current)
+    {
+        try
+        {
+            string? source = ManagedCopy(directory, previous);
+            string? target = ManagedCopy(directory, current);
+            if (source is not null && target is not null &&
+                !string.Equals(source, target, StringComparison.OrdinalIgnoreCase) &&
+                SameFileContents(target, new FileInfo(source)))
+                File.Delete(source);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // An open file can be kept safely after its references were moved.
         }
     }
 
@@ -104,15 +221,18 @@ internal static class AttachmentStore
         return fallback;
     }
 
-    public static bool IsSameCopy(string directory, TodoFile file, string path)
+    public static bool IsSameCopy(string directory, TodoFile file, string path) =>
+        string.Equals(ResolvedPath(directory, file), path, StringComparison.OrdinalIgnoreCase);
+
+    public static string? ResolvedPath(string directory, TodoFile file)
     {
         try
         {
-            return string.Equals(Path.GetFullPath(FullPath(directory, file)), path, StringComparison.OrdinalIgnoreCase);
+            return Path.GetFullPath(FullPath(directory, file));
         }
         catch (Exception error) when (error is ArgumentException or NotSupportedException or IOException)
         {
-            return false;
+            return null;
         }
     }
 

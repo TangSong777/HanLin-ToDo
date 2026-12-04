@@ -3,8 +3,10 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using Forms = System.Windows.Forms;
 
 namespace HanLin.ToDo;
 
@@ -14,7 +16,7 @@ internal sealed class ConfirmDialog : Window
     private readonly CheckBox? deleteCopy;
 
     private ConfirmDialog(string title, string message, string confirmLabel, string? checkLabel,
-        string? filename = null, Func<string, string?>? rename = null)
+        string? filename = null, Func<string, string?>? rename = null, bool noticeOnly = false)
     {
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -25,12 +27,23 @@ internal sealed class ConfirmDialog : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Ui.ConfigureText(this);
         Title = title;
+        if (noticeOnly)
+            Ui.SetTheme(new NoteTheme(), Resources);
 
         var heading = Ui.Heading(title, 15);
         var body = Ui.Text(message, 13, "MutedBrush");
         body.TextWrapping = TextWrapping.Wrap;
-        body.MaxWidth = 340;
-        body.Margin = new Thickness(0, 8, 0, 0);
+        var messageScroll = new ScrollViewer
+        {
+            Content = body,
+            MaxWidth = 340,
+            MaxHeight = 260,
+            Margin = new Thickness(0, 8, 0, 0),
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto
+        };
+        messageScroll.SetResourceReference(StyleProperty, "NoteScroll");
+        System.Windows.Automation.AutomationProperties.SetName(messageScroll, "说明");
         var input = filename is null ? null : Ui.Input("新文件名", filename);
         if (input is not null)
         {
@@ -97,9 +110,15 @@ internal sealed class ConfirmDialog : Window
             }
         });
         confirm.MinWidth = 76;
-        confirm.Margin = new Thickness(8, 0, 0, 0);
-        confirm.IsDefault = rename is not null;
-        if (rename is null)
+        confirm.Margin = new Thickness(noticeOnly ? 0 : 8, 0, 0, 0);
+        confirm.IsDefault = noticeOnly || rename is not null;
+        if (noticeOnly)
+        {
+            confirm.Tag = "Primary";
+            confirm.SetResourceReference(Control.BackgroundProperty, "AccentBrush");
+            confirm.SetResourceReference(Control.ForegroundProperty, "AccentInkBrush");
+        }
+        else if (rename is null)
         {
             confirm.Tag = "Danger";
             confirm.SetResourceReference(Control.BackgroundProperty, "TintBrush");
@@ -112,12 +131,13 @@ internal sealed class ConfirmDialog : Window
             HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(0, 18, 0, 0)
         };
-        buttons.Children.Add(cancel);
+        if (!noticeOnly)
+            buttons.Children.Add(cancel);
         buttons.Children.Add(confirm);
 
         var stack = new StackPanel();
         stack.Children.Add(heading);
-        stack.Children.Add(body);
+        stack.Children.Add(messageScroll);
         if (input is not null)
         {
             stack.Children.Add(input);
@@ -149,6 +169,18 @@ internal sealed class ConfirmDialog : Window
         outer.Children.Add(card);
         Content = outer;
 
+        SourceInitialized += (_, _) =>
+        {
+            var hwnd = new WindowInteropHelper(Owner ?? this).Handle;
+            var work = Forms.Screen.FromHandle(hwnd).WorkingArea;
+            var dpi = Native.GetDpiForWindow(hwnd);
+            if (dpi != 0)
+            {
+                messageScroll.MaxWidth = Math.Clamp(work.Width * 96.0 / dpi - 100, 160, 340);
+                messageScroll.MaxHeight = Math.Clamp(work.Height * 96.0 / dpi - 210, 48, 260);
+            }
+        };
+        ContentRendered += (_, _) => KeepInWorkArea();
         PreviewKeyDown += (_, args) =>
         {
             if (args.Key == Key.Escape)
@@ -161,13 +193,27 @@ internal sealed class ConfirmDialog : Window
         {
             Ui.Fade(this, 0, 1, 120);
             if (input is null)
-                cancel.Focus();
+                (noticeOnly ? confirm : cancel).Focus();
             else
             {
                 input.Focus();
                 input.Select(0, System.IO.Path.GetFileNameWithoutExtension(filename!).Length);
             }
         };
+    }
+
+    private void KeepInWorkArea()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (!Native.GetWindowRect(hwnd, out var bounds))
+            return;
+        var screen = Forms.Screen.FromHandle(new WindowInteropHelper(Owner ?? this).Handle);
+        var work = screen.WorkingArea;
+        int left = Math.Clamp(bounds.Left, work.Left, Math.Max(work.Left, work.Right - bounds.Width));
+        int top = Math.Clamp(bounds.Top, work.Top, Math.Max(work.Top, work.Bottom - bounds.Height));
+        if (left != bounds.Left || top != bounds.Top)
+            Native.SetWindowPos(hwnd, IntPtr.Zero, left, top, 0, 0,
+                Native.NoSize | Native.NoZOrder | Native.NoActivate);
     }
 
     // 返回确认结果和勾选状态；owner 不可见时退回屏幕居中。
@@ -184,6 +230,13 @@ internal sealed class ConfirmDialog : Window
         var dialog = new ConfirmDialog("重命名附件", "新名称会同步到引用此副本的所有待办。", "保存", null, filename, apply);
         Center(dialog, owner);
         return dialog.ShowDialog() == true;
+    }
+
+    public static void StartupError(string message)
+    {
+        var dialog = new ConfirmDialog("寒淋待办启动失败", message, "确定", null, noticeOnly: true);
+        Center(dialog, null);
+        dialog.ShowDialog();
     }
 
     private static void Center(Window dialog, Window? owner)

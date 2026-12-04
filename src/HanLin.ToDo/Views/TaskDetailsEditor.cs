@@ -395,7 +395,7 @@ internal sealed class TaskDetailsEditor : StackPanel
         }
     }
 
-    private static bool TryMakeLink(string text, out string link)
+    internal static bool TryMakeLink(string text, out string link)
     {
         link = "";
         if (!Uri.TryCreate(text.Trim(), UriKind.Absolute, out var uri) || uri.Scheme is not ("https" or "http"))

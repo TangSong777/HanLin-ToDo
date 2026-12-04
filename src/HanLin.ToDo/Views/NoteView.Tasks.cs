@@ -45,7 +45,7 @@ internal sealed partial class NoteView
 
     private static readonly string[] FilterViews =
     [
-        TodoViews.All, TodoViews.Pinned, TodoViews.Planned, TodoViews.Overdue, TodoViews.Completed
+        TodoViews.All, TodoViews.Planned, TodoViews.Overdue, TodoViews.Completed
     ];
 
     private static readonly (TaskSort Mode, string Label)[] SortChoices =
@@ -369,15 +369,14 @@ internal sealed partial class NoteView
     {
         menu.Items.Clear();
         menu.Items.Add(Menu("编辑待办", () => BeginEdit(item), icon: "pencil"));
-        menu.Items.Add(Menu(item.Details.Pinned ? "取消置顶" : "置顶任务", () => TogglePin(item), icon: "pin"));
         menu.Items.Add(Menu("复制任务", () => DuplicateRequested?.Invoke(item), icon: "copy"));
+        menu.Items.Add(MenuDivider());
+        AddAttachmentMenuItems(menu, item);
         menu.Items.Add(MenuDivider());
         var remove = Menu("移到回收站", () => DeleteRequested?.Invoke(item), icon: "trash");
         remove.SetResourceReference(Control.ForegroundProperty, "OverdueBrush");
         menu.Items.Add(remove);
     }
-
-    private void TogglePin(TodoItem item) => DetailsRequested?.Invoke(item, details => details with { Pinned = !details.Pinned });
 
     private Border CreateUndoToast()
     {
@@ -510,7 +509,6 @@ internal sealed partial class NoteView
         if (item.Details.Reminder is { } reminder) parts.Add("提醒 " + reminder.ToString("MM/dd HH:mm", CultureInfo.InvariantCulture));
         if (item.Details.Repeat != TaskRepeat.None) parts.Add("重复");
         if (item.Details.Memo is not null) parts.Add("备注");
-        if (item.Details.Attachments is { Length: > 0 } files) parts.Add($"{files.Length} 附件");
         if (item.Details.Tags is { Length: > 0 } tags) parts.AddRange(tags.Select(tag => "#" + tag));
         return string.Join(" · ", parts);
     }

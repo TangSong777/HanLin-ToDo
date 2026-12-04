@@ -110,7 +110,7 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="TabItem">
-          <Border x:Name="Chip" Height="32" MinWidth="72" Padding="12,0" CornerRadius="7"
+          <Border x:Name="Chip" Height="32" Padding="8,0" CornerRadius="7"
                   Background="Transparent" BorderThickness="1">
             <ContentPresenter ContentSource="Header" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border>
@@ -297,8 +297,60 @@
       </Setter.Value>
     </Setter>
   </Style>
+  <Style x:Key="SettingsSlider" TargetType="Slider">
+    <Setter Property="Height" Value="24"/>
+    <Setter Property="SnapsToDevicePixels" Value="True"/>
+    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Slider">
+          <Grid Background="Transparent">
+            <Border x:Name="Rail" Height="4" Margin="7,0" VerticalAlignment="Center"
+                    CornerRadius="2" Background="{DynamicResource EdgeBrush}"/>
+            <Track x:Name="PART_Track" Margin="2,0"
+                   Orientation="{TemplateBinding Orientation}"
+                   IsDirectionReversed="{TemplateBinding IsDirectionReversed}">
+              <Track.DecreaseRepeatButton>
+                <RepeatButton Command="Slider.DecreaseLarge" Style="{StaticResource ScrollTrackButton}"/>
+              </Track.DecreaseRepeatButton>
+              <Track.Thumb>
+                <Thumb x:Name="Grip" Width="14" Height="14" VerticalAlignment="Center"
+                       Background="{DynamicResource AccentBrush}" BorderBrush="{DynamicResource OverdueBrush}"
+                       BorderThickness="1">
+                  <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                      <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                              BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7"/>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+              <Track.IncreaseRepeatButton>
+                <RepeatButton Command="Slider.IncreaseLarge" Style="{StaticResource ScrollTrackButton}"/>
+              </Track.IncreaseRepeatButton>
+            </Track>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" SourceName="Grip" Value="True">
+              <Setter TargetName="Grip" Property="Background" Value="{DynamicResource PressBrush}"/>
+            </Trigger>
+            <Trigger Property="IsDragging" SourceName="Grip" Value="True">
+              <Setter TargetName="Grip" Property="Background" Value="{DynamicResource OverdueBrush}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+              <Setter TargetName="Rail" Property="Background" Value="{DynamicResource OverdueBrush}"/>
+              <Setter TargetName="Grip" Property="BorderThickness" Value="2"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="Rail" Property="Opacity" Value="0.5"/>
+              <Setter TargetName="Grip" Property="Opacity" Value="0.5"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <Style x:Key="NoteVerticalScrollBar" TargetType="ScrollBar">
-    <Setter Property="Width" Value="10"/>
     <Setter Property="Focusable" Value="False"/>
     <Setter Property="Template">
       <Setter.Value>
@@ -340,7 +392,8 @@
           <Grid>
             <Grid.ColumnDefinitions>
               <ColumnDefinition Width="*"/>
-              <ColumnDefinition Width="Auto"/>
+              <!-- Keep task controls in place when expanding a row makes the list scrollable. -->
+              <ColumnDefinition Width="10"/>
             </Grid.ColumnDefinitions>
             <ScrollContentPresenter x:Name="PART_ScrollContentPresenter"
                 Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"

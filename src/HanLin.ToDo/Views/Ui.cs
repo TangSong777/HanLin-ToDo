@@ -15,6 +15,33 @@ internal static class Ui
     public const int FastMotion = 130;
     private static readonly Lazy<FontFamily?> YueHei = new(() => Fonts.SystemFontFamilies.FirstOrDefault(family =>
         family.Source is "MF YueHei (Noncommercial)" or "造字工房悦黑（非商用）"));
+    private static ToolTip? openTip;
+
+    static Ui()
+    {
+        EventManager.RegisterClassHandler(typeof(ToolTip), ToolTip.OpenedEvent,
+            new RoutedEventHandler((sender, _) => openTip = (ToolTip)sender));
+        EventManager.RegisterClassHandler(typeof(ToolTip), ToolTip.ClosedEvent,
+            new RoutedEventHandler((sender, _) =>
+            {
+                if (ReferenceEquals(openTip, sender))
+                    openTip = null;
+            }));
+        EventManager.RegisterClassHandler(typeof(ScrollViewer), ScrollViewer.ScrollChangedEvent,
+            new ScrollChangedEventHandler((sender, args) =>
+            {
+                if (ReferenceEquals(sender, args.OriginalSource) &&
+                    (args.VerticalChange != 0 || args.HorizontalChange != 0))
+                    DismissToolTip((ScrollViewer)sender);
+            }));
+    }
+
+    public static void DismissToolTip(FrameworkElement scope)
+    {
+        if (openTip is { IsOpen: true, PlacementTarget: FrameworkElement target } tip &&
+            (target == scope || scope.IsAncestorOf(target)))
+            tip.IsOpen = false;
+    }
 
     public static bool HasYueHei => YueHei.Value is not null;
 

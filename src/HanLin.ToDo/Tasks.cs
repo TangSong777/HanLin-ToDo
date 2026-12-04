@@ -43,6 +43,7 @@ internal readonly record struct TodoDeadline(DateOnly Date, TimeOnly? Time = nul
 }
 
 internal sealed record TodoStep(string Title, bool Done);
+internal sealed record TodoInfo(string Name, string Value);
 // Older Markdown files store list definitions and their notes in the workspace comment.
 internal sealed record TodoList(string Id, string Name, string? Group = null, string? Memo = null);
 internal sealed record DeletedTodo(string Id, string Title, string Line, string? BatchId = null);
@@ -63,6 +64,7 @@ internal sealed record TodoDetails
     public int? RepeatDay { get; init; }
     public string? NextId { get; init; }
     public string? Memo { get; init; }
+    public TodoInfo[]? Info { get; init; }
     public string[]? Tags { get; init; }
     public TodoStep[]? Steps { get; init; }
     public string[]? Attachments { get; init; }
@@ -71,7 +73,10 @@ internal sealed record TodoDetails
 }
 
 internal sealed record TodoItem(int Offset, string Line, int Mark, int Body, int ContentEnd,
-    string Title, TodoDeadline? Due, bool Done, TodoDetails Details);
+    string Title, TodoDeadline? Due, bool Done, TodoDetails Details)
+{
+    public DateTime? PendingReminder => Done || Details.ReminderSent ? null : Details.Reminder;
+}
 internal sealed record TodoDraft(string Title, TodoDeadline? Due, TodoDetails Details);
 internal sealed record TodoCatalog
 {
@@ -82,12 +87,12 @@ internal sealed record TodoCatalog
 internal sealed record TodoSnapshot(string Text, IReadOnlyList<TodoItem> Items)
 {
     public TodoCatalog Catalog { get; init; } = new();
+    public DateTime? NextReminder { get; } = Items.Min(item => item.PendingReminder);
 }
 
 internal static class TodoViews
 {
     public const string All = "all";
-    public const string Pinned = "pinned";
     public const string Planned = "planned";
     public const string Overdue = "overdue";
     public const string Completed = "completed";
@@ -95,14 +100,12 @@ internal static class TodoViews
 
     public static string Normalize(string? view) => view switch
     {
-        "important" => Pinned,
-        Pinned or Planned or Overdue or Completed or Trash => view,
+        Planned or Overdue or Completed or Trash => view,
         _ => All
     };
 
     public static string Label(string view) => view switch
     {
-        Pinned => "置顶",
         Planned => "有日期或提醒",
         Overdue => "逾期",
         Completed => "已完成",
@@ -112,7 +115,6 @@ internal static class TodoViews
 
     public static bool Includes(TodoItem item, string view, DateTime now) => view switch
     {
-        Pinned => item.Details.Pinned,
         Planned => item.Due is not null || item.Details.Reminder is not null,
         Overdue => !item.Done && item.Due is { } due && due.IsOverdue(now),
         Completed => item.Done,
@@ -127,19 +129,19 @@ internal static class TodoViews
             return true;
         bool Has(string? text) => text?.Contains(normalized, StringComparison.CurrentCultureIgnoreCase) == true;
         return Has(item.Title) || Has(item.Details.Memo) || item.Details.Tags?.Any(Has) == true
+            || item.Details.Info?.Any(info => Has(info?.Name) || Has(info?.Value)) == true
             || item.Details.Steps?.Any(step => Has(step.Title)) == true || item.Details.Attachments?.Any(Has) == true
             || item.Details.Files?.Any(file => Has(file.Name)) == true;
     }
 
     public static IEnumerable<TodoItem> Sort(IEnumerable<TodoItem> items, TaskSort order)
     {
-        var pinnedFirst = items.OrderByDescending(item => item.Details.Pinned);
         return order switch
         {
-            TaskSort.Title => pinnedFirst.ThenBy(item => item.Title, StringComparer.CurrentCultureIgnoreCase),
-            TaskSort.Newest => pinnedFirst.ThenByDescending(item => item.Details.Created).ThenByDescending(item => item.Offset),
-            TaskSort.Manual => pinnedFirst,
-            _ => pinnedFirst.ThenBy(item => item.Due?.SortAt ?? item.Details.Reminder ?? DateTime.MaxValue)
+            TaskSort.Title => items.OrderBy(item => item.Title, StringComparer.CurrentCultureIgnoreCase),
+            TaskSort.Newest => items.OrderByDescending(item => item.Details.Created).ThenByDescending(item => item.Offset),
+            TaskSort.Manual => items,
+            _ => items.OrderBy(item => item.Due?.SortAt ?? item.Details.Reminder ?? DateTime.MaxValue)
         };
     }
 }
@@ -158,41 +160,60 @@ internal sealed partial class TaskFile(string path)
 
     public string Path { get; } = path;
 
-    private (DateTime Stamp, long Length)? lastSeen;
+    private ((DateTime Stamp, long Length)? Active, (DateTime Stamp, long Length)? Archived, bool Pending) lastSeen;
     private int quietChecks;
+    private bool hasReadStamp;
+    private TodoSnapshot? parsedSnapshot;
 
-    /// <summary>
-    /// 定时刷新（每 2 秒）先比文件时间戳与大小：没变就不必读整份 todo.md、更不必重新解析。
-    /// 低精度时间戳或网络盘每 30 次（约 60 秒）强制读一次兜底。
-    /// </summary>
-    public bool HasChanged()
+    // The two-second poll skips unchanged files, with a read every minute for
+    // file systems that can report identical metadata for different contents.
+    public TodoSnapshot? Reload(TodoSnapshot current)
     {
-        if (++quietChecks > 30)
+        bool checkContents = ++quietChecks >= 30;
+        // Invalidate the observation until the metadata check or a stable read succeeds.
+        bool hadStamp = hasReadStamp;
+        hasReadStamp = false;
+        var stamp = GetStamp();
+        if (hadStamp && !checkContents && stamp == lastSeen)
         {
-            quietChecks = 0;
-            return true;
+            hasReadStamp = true;
+            return null;
         }
+
+        var next = ReadAndArchive(current);
+        if (stamp != GetStamp())
+            return null;
+
+        lastSeen = stamp;
+        hasReadStamp = true;
+        quietChecks = 0;
+        return next;
+    }
+
+    private ((DateTime Stamp, long Length)? Active, (DateTime Stamp, long Length)? Archived, bool Pending) GetStamp() =>
+        (GetFileStamp(Path), GetFileStamp(ArchivePath), File.Exists(JournalPath));
+
+    private static (DateTime Stamp, long Length)? GetFileStamp(string path)
+    {
+        var info = new FileInfo(path);
         try
         {
-            var info = new FileInfo(Path);
-            if (!info.Exists)
-                return lastSeen is not null;
-            var stamp = (info.LastWriteTimeUtc, info.Length);
-            if (lastSeen == stamp)
-                return false;
-            lastSeen = stamp;
-            quietChecks = 0;
-            return true;
+            long length = info.Length;
+            return (info.LastWriteTimeUtc, length);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            return true;
+            return null;
         }
     }
 
     public TodoSnapshot Read(TodoSnapshot? known = null)
     {
-        string text = ReadText();
+        if (!Directory.Exists(Workspace))
+            return known?.Text == "" ? known : Parse("");
+        using var fileLock = LockWorkspace();
+        RecoverPendingWrite();
+        string text = ReadFiles().Combined;
         return known?.Text == text ? known : Parse(text);
     }
 
@@ -355,7 +376,7 @@ internal sealed partial class TaskFile(string path)
     }
 
     public static bool IsReminderDue(TodoItem item, DateTime now) =>
-        !item.Done && !item.Details.ReminderSent && item.Details.Reminder is { } reminder && reminder <= now;
+        item.PendingReminder is { } reminder && reminder <= now;
 
     public static IEnumerable<TodoFile> AttachmentLinks(TodoSnapshot snapshot) =>
         snapshot.Items.Concat(snapshot.Catalog.Deleted.Select(entry => ParseItem(MarkdownTask().Match(entry.Line))).OfType<TodoItem>())
@@ -405,21 +426,11 @@ internal sealed partial class TaskFile(string path)
             File.Move(oldPath, nextPath);
         else
             File.Copy(oldPath, nextPath, overwrite: false);
-        try
-        {
-            var updated = Write(snapshot.Text, text);
-            if (!caseOnly)
-                AttachmentStore.DeleteCopy(workspace, file);
-            return updated;
-        }
-        catch
-        {
-            if (!caseOnly)
-            {
-                AttachmentStore.DeleteCopy(workspace, file with { RelativePath = relative });
-            }
-            throw;
-        }
+        // If the write fails, recovery may still publish the new reference.
+        var updatedSnapshot = Write(snapshot.Text, text);
+        if (!caseOnly)
+            AttachmentStore.DeleteCopy(workspace, file);
+        return updatedSnapshot;
     }
 
     public void EnsureExists()
@@ -449,37 +460,43 @@ internal sealed partial class TaskFile(string path)
     private static TodoItem[] FindSelections(TodoSnapshot source, IReadOnlyList<TodoItem> items) =>
         items.Select(item => FindCurrent(source, item)).DistinctBy(item => item.Offset).OrderByDescending(item => item.Offset).ToArray();
 
-    private TodoSnapshot Write(string before, string after)
-    {
-        if (before != after)
-            AtomicFile.Write(Path, after, () =>
-            {
-                if (ReadText() != before)
-                    throw new IOException("任务文件刚刚被外部编辑，请重试。");
-            });
-        return Parse(after);
-    }
-
-    private string ReadText()
+    private static string ReadText(string path)
     {
         try
         {
-            return File.ReadAllText(Path, Utf8);
+            return File.ReadAllText(path, Utf8);
         }
-        catch (FileNotFoundException)
+        catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
             return "";
         }
     }
 
-    private static TodoSnapshot Parse(string text)
+    private TodoSnapshot Parse(string text)
     {
-        var items = new List<TodoItem>();
-        foreach (Match match in MarkdownTask().Matches(text))
-            if (ParseItem(match) is { } item)
-                items.Add(item);
+        var previous = parsedSnapshot;
+        if (previous?.Text == text)
+            return previous;
+
+        // Lines carry all their metadata. An unchanged line can move to a new
+        // offset without decoding its date, details and attachments again.
+        int capacity = previous?.Items.Count ?? 0;
+        var known = new Dictionary<string, TodoItem>(capacity, StringComparer.Ordinal);
+        if (previous is not null)
+            foreach (var item in previous.Items)
+                known.TryAdd(item.Line, item);
+        var lookup = known.GetAlternateLookup<ReadOnlySpan<char>>();
+        var regex = MarkdownTask();
+        var items = new List<TodoItem>(capacity);
+        foreach (var match in regex.EnumerateMatches(text))
+        {
+            if (lookup.TryGetValue(text.AsSpan(match.Index, match.Length), out var item))
+                items.Add(item.Offset == match.Index ? item : item with { Offset = match.Index });
+            else if (ParseItem(regex.Match(text, match.Index)) is { } parsed)
+                items.Add(parsed);
+        }
         var (_, catalog) = ReadCatalog(text);
-        return new(text, items) { Catalog = catalog };
+        return parsedSnapshot = new(text, items) { Catalog = catalog };
     }
 
     private static TodoItem? ParseItem(Match match)
