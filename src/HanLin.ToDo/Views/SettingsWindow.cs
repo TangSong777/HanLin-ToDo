@@ -6,9 +6,9 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Win32;
-using Drawing = System.Drawing;
 using Forms = System.Windows.Forms;
 
 namespace HanLin.ToDo;
@@ -35,19 +35,19 @@ internal sealed class SettingsWindow : Window
     private int displayedScale;
 
     public SettingsWindow(NotePreferences preferences, bool startWithWindows, string currentDirectory, string? defaultDirectory,
-        Action openTasks, Action openFolder, Func<NoteTheme, bool, string, string?> save)
+        Action openTasks, Action openFolder, Func<NoteTheme, bool, string, string?> save, Forms.Screen screen)
     {
         var theme = preferences.Theme;
         Ui.ConfigureText(this);
         Ui.SetTheme(new NoteTheme(), Resources);
-        Title = "HanLin-ToDo · 设置";
+        Title = "寒淋待办 · 设置";
         Icon = Ui.AppIcon();
-        Width = Math.Min(600, SystemParameters.WorkArea.Width - 24);
-        Height = Math.Min(454, SystemParameters.WorkArea.Height - 24);
+        Width = 600;
+        Height = 454;
         ResizeMode = ResizeMode.NoResize;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        WindowStartupLocation = WindowStartupLocation.Manual;
         Background = Brushes.Transparent;
         FontFamily = new FontFamily("Microsoft YaHei UI");
         FontSize = 13;
@@ -72,6 +72,13 @@ internal sealed class SettingsWindow : Window
         AddSection(tabs, "外观", fields);
         AddSection(tabs, "数据", data);
         AddSection(tabs, "关于", about);
+        tabs.SizeChanged += (_, args) =>
+        {
+            if (!args.WidthChanged) return;
+            double tabWidth = Math.Clamp(args.NewSize.Width / tabs.Items.Count - 4, 1, 72);
+            foreach (TabItem tab in tabs.Items)
+                tab.Width = tabWidth;
+        };
         var heading = Ui.Heading("尺寸和比例", 16);
         heading.Margin = new Thickness(0, 0, 0, 7);
         fields.Children.Add(heading);
@@ -113,11 +120,11 @@ internal sealed class SettingsWindow : Window
         general.Children.Add(startup);
 
         workingDirectory = AddWorkingDirectory(data, currentDirectory, defaultDirectory);
-        var dataActions = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+        var dataActions = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
         dataActions.Children.Add(Ui.Button("打开数据文件夹", openFolder));
         dataActions.Children.Add(Ui.Button("打开任务文件", openTasks));
         data.Children.Add(dataActions);
-        about.Children.Add(Ui.Heading("HanLin-ToDo", 19));
+        about.Children.Add(Ui.Heading("寒淋待办", 19));
         string? version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3);
         about.Children.Add(Ui.Text($"版本 {version}", 13, "MutedBrush"));
         about.Children.Add(new TextBlock
@@ -127,12 +134,11 @@ internal sealed class SettingsWindow : Window
 
         message.TextWrapping = TextWrapping.Wrap;
         message.Visibility = Visibility.Collapsed;
-        message.Margin = new Thickness(0, 0, 12, 0);
+        message.Margin = new Thickness(0, 0, 0, 8);
         message.VerticalAlignment = VerticalAlignment.Center;
-        var buttons = new DockPanel { Margin = new Thickness(20, 12, 20, 14) };
+        var buttons = new StackPanel { Margin = new Thickness(20, 12, 20, 14) };
         var saveButtons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = Ui.Button("取消", Close);
-        cancel.IsCancel = true;
         cancel.MinWidth = 84;
         cancel.Height = 36;
         cancel.Margin = new Thickness(0, 0, 8, 0);
@@ -180,13 +186,41 @@ internal sealed class SettingsWindow : Window
         apply.MinWidth = 84;
         apply.Height = 36;
         saveButtons.Children.Add(apply);
-        DockPanel.SetDock(saveButtons, Dock.Right);
-        buttons.Children.Add(saveButtons);
         buttons.Children.Add(message);
+        buttons.Children.Add(saveButtons);
         DockPanel.SetDock(buttons, Dock.Bottom);
         frame.Children.Add(buttons);
         frame.Children.Add(tabs);
+        SourceInitialized += (_, _) => PlaceOnScreen(screen);
         Loaded += (_, _) => (tabs.SelectedItem as TabItem)?.Focus();
+    }
+
+    private void PlaceOnScreen(Forms.Screen screen)
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var work = screen.WorkingArea;
+        // Move the HWND to the chosen monitor before reading its scale.
+        Native.SetWindowPos(hwnd, IntPtr.Zero, work.Left, work.Top, 0, 0,
+            Native.NoSize | Native.NoZOrder | Native.NoActivate);
+        uint dpi = Native.GetDpiForWindow(hwnd);
+        double scale = dpi == 0 ? 1 : dpi / 96.0;
+        Width = Math.Min(600, Math.Max(1, work.Width / scale - 24));
+        Height = Math.Min(454, Math.Max(1, work.Height / scale - 24));
+        int width = (int)Math.Round(Width * scale);
+        int height = (int)Math.Round(Height * scale);
+        Native.SetWindowPos(hwnd, IntPtr.Zero, work.Left + (work.Width - width) / 2,
+            work.Top + (work.Height - height) / 2, width, height, Native.NoZOrder | Native.NoActivate);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && !e.Handled)
+        {
+            e.Handled = true;
+            Close();
+            return;
+        }
+        base.OnKeyDown(e);
     }
 
     private Border CreateHeader()
@@ -219,11 +253,14 @@ internal sealed class SettingsWindow : Window
 
     private static void AddSection(TabControl tabs, string name, StackPanel fields)
     {
-        var item = new TabItem
+        var scroll = new ScrollViewer
         {
-            Header = name,
-            Content = new ScrollViewer { Content = fields, VerticalScrollBarVisibility = ScrollBarVisibility.Auto }
+            Content = fields,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
+        scroll.SetResourceReference(StyleProperty, "NoteScroll");
+        var item = new TabItem { Header = name, Content = scroll };
         item.SetResourceReference(StyleProperty, "SettingsTab");
         tabs.Items.Add(item);
     }
@@ -255,7 +292,7 @@ internal sealed class SettingsWindow : Window
         row.Children.Add(input);
         data.Children.Add(row);
         var help = Ui.Text(defaultDirectory is null ? "由启动参数指定。"
-            : "已有 todo.md 时直接读取，否则复制当前任务文件。", 12, "MutedBrush");
+            : "已有 todo.md 时直接读取，否则复制当前任务文件和可用的附件副本。", 12, "MutedBrush");
         help.TextWrapping = TextWrapping.Wrap;
         help.Margin = new Thickness(0, 4, 0, 0);
         data.Children.Add(help);
@@ -354,14 +391,9 @@ internal sealed class SettingsWindow : Window
         var chip = Ui.Button("选择" + label, () =>
         {
             string current = NoteTheme.IsColor(input.Text) ? input.Text : value;
-            Color color = Ui.ColorFrom(current);
-            using var picker = new Forms.ColorDialog
-            {
-                Color = Drawing.Color.FromArgb(color.R, color.G, color.B),
-                FullOpen = true
-            };
-            if (picker.ShowDialog() == Forms.DialogResult.OK)
-                input.Text = $"#{picker.Color.R:X2}{picker.Color.G:X2}{picker.Color.B:X2}";
+            var picker = new SettingsColorPicker(this, "选择" + label, Ui.ColorFrom(current));
+            if (picker.ShowDialog() == true)
+                input.Text = picker.Selection;
         });
         chip.Width = 54;
         chip.Content = new Border { Width = 20, Height = 11, CornerRadius = new CornerRadius(3) };
@@ -396,6 +428,7 @@ internal sealed class SettingsWindow : Window
             Minimum = minimum, Maximum = maximum, Value = initial,
             TickFrequency = step, IsSnapToTickEnabled = true, SmallChange = step
         };
+        slider.SetResourceReference(StyleProperty, "SettingsSlider");
         slider.ValueChanged += (_, _) => amount.Text = ((int)slider.Value).ToString(CultureInfo.InvariantCulture) + unit;
         slider.AutomationName(label);
         row.Children.Add(slider);

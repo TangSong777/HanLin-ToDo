@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 
 namespace HanLin.ToDo;
 
@@ -223,17 +224,18 @@ internal sealed class TaskLocation(string profileDirectory, bool commandLineOver
     {
         Directory.CreateDirectory(directory);
         if (seed is not null)
-            AtomicFile.CopyIfMissing(seed, file.Path);
-        return file.Read();
+            file.SeedFrom(seed);
+        return file.ReadAndArchive();
     }
 }
 
 internal static class AtomicFile
 {
     public static void Write(string path, string text, Action? beforeReplace = null) =>
-        Write(path, stream => stream.Write(Encoding.UTF8.GetBytes(text)), overwrite: true, beforeReplace: beforeReplace);
+        Write(path, stream => stream.Write(Encoding.UTF8.GetBytes(text)), overwrite: true,
+            beforeReplace: beforeReplace is null ? null : _ => beforeReplace());
 
-    public static void CopyIfMissing(string source, string destination)
+    public static void CopyIfMissing(string source, string destination, Action<string>? beforeReplace = null)
     {
         if (File.Exists(destination))
             return;
@@ -250,7 +252,7 @@ internal static class AtomicFile
         {
             try
             {
-                Write(destination, stream => input.CopyTo(stream), overwrite: false);
+                Write(destination, stream => input.CopyTo(stream), overwrite: false, beforeReplace: beforeReplace);
             }
             catch (IOException) when (File.Exists(destination))
             {
@@ -259,7 +261,7 @@ internal static class AtomicFile
         }
     }
 
-    private static void Write(string path, Action<FileStream> fill, bool overwrite, Action? beforeReplace = null)
+    private static void Write(string path, Action<FileStream> fill, bool overwrite, Action<string>? beforeReplace)
     {
         string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -269,8 +271,23 @@ internal static class AtomicFile
                 fill(stream);
                 stream.Flush(flushToDisk: true);
             }
-            beforeReplace?.Invoke();
-            File.Move(temp, path, overwrite);
+            for (int delay = 8; ; delay *= 2)
+            {
+                beforeReplace?.Invoke(temp);
+                try
+                {
+                    File.Move(temp, path, overwrite);
+                    break;
+                }
+                catch (Exception ex) when (delay <= 32
+                    && ex is IOException or UnauthorizedAccessException
+                    && (ex.HResult & 0xffff) is 5 or 32 or 33)
+                {
+                    // Windows readers can briefly prevent replacing an open file.
+                    // Recheck the caller's expected contents before trying again.
+                    Thread.Sleep(delay);
+                }
+            }
         }
         finally
         {

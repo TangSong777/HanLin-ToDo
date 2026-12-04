@@ -14,6 +14,8 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
 {
     private const float OuterRadius = 8;
     private const float ItemRadius = 5;
+    private const int SubmenuArrowWidth = 10;
+    private const int SubmenuArrowPadding = 8;
     private const int DpiChanged = 0x02E0;
     private const int MouseLowLevelHook = 14;
     private readonly Drawing.Font menuFont = new("Microsoft YaHei UI", 9f);
@@ -34,6 +36,7 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
         Padding = new Forms.Padding(3, 4, 3, 4);
         Cursor = Forms.Cursors.Arrow;
         ShowItemToolTips = false;
+        DropShadowEnabled = false;
         fade.Tick += (_, _) =>
         {
             double t = Math.Min(1, opening.Elapsed.TotalMilliseconds / 110);
@@ -44,7 +47,7 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
 
     public Forms.ToolStripMenuItem AddAction(string text, string icon, Action action, string? shortcut = null)
     {
-        var item = new Forms.ToolStripMenuItem(text, imageSlot)
+        var item = new TrayItem(text, imageSlot)
         {
             Tag = icon,
             ShowShortcutKeys = shortcut is not null,
@@ -53,6 +56,44 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
         item.Click += (_, _) => action();
         Items.Add(item);
         return item;
+    }
+
+    public override Drawing.Size GetPreferredSize(Drawing.Size proposedSize)
+    {
+        var size = base.GetPreferredSize(proposedSize);
+        size.Width = Math.Max(1, size.Width - UnusedArrowSpace());
+        return size;
+    }
+
+    private int UnusedArrowSpace()
+    {
+        if (RightToLeft == Forms.RightToLeft.Yes || Items.Count == 0)
+            return 0;
+
+        foreach (Forms.ToolStripItem item in Items)
+        {
+            if (item is Forms.ToolStripSeparator)
+                continue;
+            if (item is not TrayItem entry || entry.HasDropDownItems)
+                return 0;
+        }
+
+        // WinForms reserves an arrow column even when every entry is a leaf.
+        // Keep its text and shortcut metrics and remove only that unused column.
+        return LogicalToDeviceUnits(SubmenuArrowWidth) + LogicalToDeviceUnits(SubmenuArrowPadding);
+    }
+
+    private sealed class TrayItem(string text, Drawing.Image image) : Forms.ToolStripMenuItem(text, image)
+    {
+        public override bool CanSelect => Enabled && base.CanSelect;
+
+        public override Drawing.Size GetPreferredSize(Drawing.Size constrainingSize)
+        {
+            var size = base.GetPreferredSize(constrainingSize);
+            if (Owner is TrayMenu menu)
+                size.Width = Math.Max(1, size.Width - menu.UnusedArrowSpace());
+            return size;
+        }
     }
 
     protected override void OnOpened(EventArgs e)

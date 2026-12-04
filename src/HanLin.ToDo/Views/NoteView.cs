@@ -10,6 +10,7 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
+using System.Windows.Threading;
 
 namespace HanLin.ToDo;
 
@@ -25,6 +26,7 @@ internal sealed partial class NoteView : Border
     private readonly FrameworkElement sizeGrip;
     private readonly Button completedButton;
     private readonly ScrollViewer taskScroll;
+    private readonly StackPanel taskList = new() { Margin = new Thickness(11, 2, 11, 6) };
     private readonly StackPanel pending = new();
     private readonly StackPanel completed = new();
     private readonly TextBlock notice = Ui.Text("", 12, "OverdueBrush");
@@ -32,7 +34,11 @@ internal sealed partial class NoteView : Border
     private TodoSnapshot snapshot = new("", []);
     private NotePreferences settings = new();
     private CaptureWindow? editWindow;
+    private readonly HashSet<string> expandedDetails = new(StringComparer.Ordinal);
+    // Keep the task key even when a refresh replaces the heading between clicks.
+    private (string Key, Point Position, int Timestamp)? pendingDetailClick;
     private DateTime lastRender;
+    private DateTime? nextTimedDeadline;
     private bool initialized;
     private bool loadedTasks;
     private bool deferredRowRefresh;
@@ -109,20 +115,19 @@ internal sealed partial class NoteView : Border
         Grid.SetRow(taskInput, 1);
         layout.Children.Add(taskInput);
 
-        var lists = new StackPanel { Margin = new Thickness(11, 2, 11, 6) };
         pending.AutomationName("未完成任务");
-        lists.Children.Add(pending);
+        taskList.Children.Add(pending);
         completedButton = Ui.Button("已完成", () => CompletedRequested?.Invoke());
         completedButton.HorizontalAlignment = HorizontalAlignment.Left;
         completedButton.SetResourceReference(Control.ForegroundProperty, "MutedBrush");
         completedButton.FontSize = 13;
         completedButton.Margin = new Thickness(0, 3, 0, 0);
-        lists.Children.Add(completedButton);
-        lists.Children.Add(completed);
+        taskList.Children.Add(completedButton);
+        taskList.Children.Add(completed);
         taskScroll = new ScrollViewer
         {
             Style = (Style)Application.Current.FindResource("NoteScroll"),
-            Content = lists,
+            Content = taskList,
             Focusable = false,
             PanningMode = PanningMode.VerticalOnly,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -134,8 +139,37 @@ internal sealed partial class NoteView : Border
         Grid.SetRow(taskArea, 2);
         layout.Children.Add(taskArea);
         taskReorderTimer.Tick += (_, _) => ScrollTaskDrag();
-        taskScroll.ScrollChanged += (_, _) =>
+        PreviewMouseDown += (_, args) =>
         {
+            if (pendingDetailClick is not { } click)
+                return;
+            if (args.ChangedButton == MouseButton.Left)
+            {
+                for (var element = args.OriginalSource as DependencyObject; element is not null; element = InputParent(element))
+                    if (element is DetailHeading heading && heading.Key == click.Key)
+                        return;
+            }
+            pendingDetailClick = null;
+        };
+        PreviewKeyDown += (_, _) => pendingDetailClick = null;
+        taskScroll.PreviewMouseWheel += (_, _) =>
+        {
+            pendingDetailClick = null;
+            taskList.MinHeight = 0;
+        };
+        taskScroll.MouseLeave += (_, _) => taskList.MinHeight = 0;
+        taskScroll.AddHandler(Mouse.LostMouseCaptureEvent, new MouseEventHandler((_, _) =>
+        {
+            // ButtonBase releases capture before raising Click.
+            if (deferredRowRefresh)
+                Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(RefreshDeferredRows));
+        }), handledEventsToo: true);
+        taskScroll.ScrollChanged += (_, args) =>
+        {
+            if (args.OriginalSource != taskScroll)
+                return;
+            if (args.VerticalChange != 0 || args.ViewportHeightChange != 0)
+                taskList.MinHeight = 0;
             if (taskDragPreview is not null)
                 ContinueTaskDrag();
         };
@@ -271,15 +305,17 @@ internal sealed partial class NoteView : Border
                 edges = ResizeEdgesAt(point);
                 return edges != ResizeEdge.None || inTitleBar;
             }
-            element = element switch
-            {
-                Visual visual => VisualTreeHelper.GetParent(visual),
-                FrameworkContentElement content => content.Parent,
-                _ => null
-            };
+            element = InputParent(element);
         }
         return false;
     }
+
+    private static DependencyObject? InputParent(DependencyObject element) => element switch
+    {
+        Visual visual => VisualTreeHelper.GetParent(visual),
+        FrameworkContentElement content => content.Parent,
+        _ => null
+    };
 
     public void UpdateTasks(TodoSnapshot next)
     {
@@ -314,7 +350,7 @@ internal sealed partial class NoteView : Border
         loadedTasks = true;
     }
 
-    private bool CanRefreshRows => !IsPickerOpen;
+    private bool CanRefreshRows => !IsPickerOpen && !taskScroll.IsMouseCaptureWithin;
 
     private void RefreshDeferredRows()
     {
@@ -325,8 +361,8 @@ internal sealed partial class NoteView : Border
     public void RefreshTime()
     {
         DateTime now = DateTime.Now;
-        if (now.Date != lastRender.Date ||
-            snapshot.Items.Any(item => !item.Done && item.Due is { } due && due.IsOverdue(now) && !due.IsOverdue(lastRender)))
+        if (now.Date != lastRender.Date || now < lastRender ||
+            nextTimedDeadline is { } deadline && now >= deadline)
             deferredRowRefresh = true;
         RefreshDeferredRows();
     }
@@ -346,16 +382,34 @@ internal sealed partial class NoteView : Border
             Ui.Fade(notice, 0, 1, 160);
     }
 
+    public void ClearNotice(string message)
+    {
+        if (notice.Text == message)
+            ShowNotice(null);
+    }
+
     private void Render()
     {
+        var oldFocus = Keyboard.FocusedElement as CheckBox;
+        var oldRows = oldFocus is null ? [] : taskRows.ToArray();
+        int focusedIndex = Array.FindIndex(oldRows, row => ReferenceEquals(row.Value.Check, oldFocus));
         deferredRowRefresh = false;
         lastRender = DateTime.Now;
+        nextTimedDeadline = null;
+        foreach (var item in snapshot.Items)
+        {
+            if (!item.Done && item.Due is { Time: not null } due && due.At > lastRender &&
+                (nextTimedDeadline is null || due.At < nextTimedDeadline))
+                nextTimedDeadline = due.At;
+        }
         if (rowStyles is not { } cached || cached.Version != Ui.ThemeVersion)
             rowStyles = (Ui.ThemeVersion,
                 (Style)Application.Current.FindResource("SoftCheck"),
                 (Style)Application.Current.FindResource("SoftTaskRow"));
+        taskList.MinHeight = 0;
         ClearTaskDrag();
         SetAttachmentHover(null);
+        Ui.DismissToolTip(taskScroll);
         taskRows.Clear();
         pending.Children.Clear();
         completed.Children.Clear();
@@ -366,6 +420,8 @@ internal sealed partial class NoteView : Border
         if (view == TodoViews.Trash && query.Length == 0)
         {
             RenderTrash();
+            if (focusedIndex >= 0)
+                viewButton.Focus();
             return;
         }
         var visible = VisibleTasks();
@@ -393,6 +449,19 @@ internal sealed partial class NoteView : Border
             foreach (var item in finished)
                 completed.Children.Add(MakeRow(item));
         }
+        if (focusedIndex >= 0)
+            RestoreTaskCheckFocus(oldRows[focusedIndex].Key, focusedIndex);
+    }
+
+    private void RestoreTaskCheckFocus(TodoItem previous, int previousIndex)
+    {
+        var rows = taskRows.ToArray();
+        int same = Array.FindIndex(rows, row => row.Key.Done == previous.Done &&
+            (previous.Details.Id is { } id ? row.Key.Details.Id == id :
+                row.Key.Line == previous.Line && row.Key.Offset == previous.Offset));
+        Control target = rows.Length > 0 ? rows[same >= 0 ? same : Math.Min(previousIndex, rows.Length - 1)].Value.Check
+            : completedButton.Visibility == Visibility.Visible ? completedButton : quickInput;
+        target.Focus();
     }
 
     private FrameworkElement MakeRow(TodoItem item)
@@ -414,9 +483,10 @@ internal sealed partial class NoteView : Border
         Grid.SetColumn(check, 1);
         grid.Children.Add(check);
 
-        var text = new StackPanel { Margin = new Thickness(4, 0, 2, 0), VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(text, 2);
-        grid.Children.Add(text);
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var heading = new DetailHeading(item) { Padding = new Thickness(4, 0, 2, 0), Child = text };
+        Grid.SetColumn(heading, 2);
+        grid.Children.Add(heading);
         var title = Ui.Text(item.Title, settings.Theme.Size, item.Done ? "MutedBrush" : "InkBrush");
         title.TextWrapping = TextWrapping.Wrap;
         if (item.Done)
@@ -456,9 +526,17 @@ internal sealed partial class NoteView : Border
             text.Children.Add(extra);
         }
 
-        var attachments = CreateAttachmentBadge(item);
-        Grid.SetColumn(attachments, 3);
-        grid.Children.Add(attachments);
+        var actions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, 4, 0, 0)
+        };
+        var body = new StackPanel();
+        body.Children.Add(grid);
+        if (!selecting)
+            AddInlineDetails(item, heading, actions, body);
+        Grid.SetColumn(actions, 3);
+        grid.Children.Add(actions);
 
         var feedback = new Border { CornerRadius = new CornerRadius(5), Opacity = 0, IsHitTestVisible = false };
         feedback.SetResourceReference(BackgroundProperty, "TintBrush");
@@ -472,12 +550,13 @@ internal sealed partial class NoteView : Border
         attachmentTarget.SetResourceReference(BackgroundProperty, "TintBrush");
         attachmentTarget.SetResourceReference(BorderBrushProperty, "AccentBrush");
         rowContent.Children.Add(attachmentTarget);
-        rowContent.Children.Add(grid);
+        rowContent.Children.Add(body);
         var row = new Border { Child = rowContent, Style = rowStyles!.Value.Row };
         row.SetResourceReference(BorderBrushProperty, "LineBrush");
         if (!selecting)
         {
             row.ContextMenu = CreateMenu();
+            row.ContextMenu.MaxWidth = 276;
             row.ContextMenuOpening += (_, _) => PopulateItemMenu(row.ContextMenu, item);
         }
         EnableAttachmentDrop(row, item, attachmentTarget);
@@ -490,6 +569,160 @@ internal sealed partial class NoteView : Border
         return row;
     }
 
+    private sealed class DetailHeading(TodoItem item) : Border
+    {
+        public string Key { get; } = item.Details.Id ?? item.Offset.ToString(CultureInfo.InvariantCulture) + ":" + item.Line;
+    }
+
+    private void AddInlineDetails(TodoItem item, DetailHeading heading, StackPanel actions, StackPanel body)
+    {
+        var entries = (item.Details.Info ?? []).Where(entry => entry is not null
+            && !string.IsNullOrWhiteSpace(entry.Name) && !string.IsNullOrWhiteSpace(entry.Value)).ToArray();
+        var files = item.Details.Files ?? [];
+        var links = (item.Details.Attachments ?? []).Where(link => !string.IsNullOrWhiteSpace(link)).ToArray();
+
+        var panel = new Border
+        {
+            CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 6, 8, 7),
+            Margin = new Thickness(50, 2, 1, 5)
+        };
+        panel.SetResourceReference(BackgroundProperty, "TintBrush");
+        string key = heading.Key;
+        bool expanded = expandedDetails.Contains(key);
+        var glyph = Ui.Glyph("chevron");
+        glyph.Width = glyph.Height = 11;
+        glyph.RenderTransformOrigin = new Point(0.5, 0.5);
+        var rotation = new RotateTransform();
+        glyph.RenderTransform = rotation;
+        var expand = new Button
+        {
+            Style = (Style)Application.Current.FindResource("SoftButton"),
+            Content = glyph, Width = 22, Height = 22, MinHeight = 0,
+            Margin = new Thickness(0, 0, 3, 0), Padding = new Thickness(0)
+        };
+        expand.SetResourceReference(Control.ForegroundProperty, "InkBrush");
+        expand.Click += (_, _) => Toggle();
+
+        void Toggle()
+        {
+            pendingDetailClick = null;
+            if (expanded && taskScroll.VerticalOffset > 0 && (heading.IsMouseOver || expand.IsMouseOver))
+            {
+                // At the bottom of the list, collapsing would otherwise clamp the offset and move the arrow.
+                Thickness margin = taskList.Margin;
+                double extent = taskScroll.VerticalOffset + taskScroll.ViewportHeight;
+                taskList.MinHeight = Math.Max(0, Math.Ceiling(extent - margin.Top - margin.Bottom));
+            }
+            expanded = !expanded;
+            if (expanded)
+                expandedDetails.Add(key);
+            else
+                expandedDetails.Remove(key);
+            Refresh();
+        }
+
+        void Refresh()
+        {
+            if (expanded && panel.Child is null)
+            {
+                var content = new StackPanel();
+                foreach (var entry in entries)
+                {
+                    var field = new StackPanel { Margin = new Thickness(0, content.Children.Count == 0 ? 0 : 6, 0, 0) };
+                    field.Children.Add(SelectableInfoText(item, "补充信息名称", entry.Name, 11, "MutedBrush"));
+                    var value = SelectableInfoText(item, "补充信息内容：" + entry.Name,
+                        entry.Value, Math.Max(12, settings.Theme.Size - 1), "InkBrush");
+                    value.Margin = new Thickness(0, 1, 0, 0);
+                    field.Children.Add(value);
+                    content.Children.Add(field);
+                }
+                if (files.Length + links.Length > 0)
+                    AddInlineAttachments(content, files, links);
+                if (content.Children.Count == 0)
+                    content.Children.Add(Ui.Text("暂无补充信息或附件", 12, "MutedBrush"));
+                panel.Child = content;
+            }
+            panel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+            string label = expanded ? "收起补充信息" : "展开补充信息";
+            expand.ToolTip = label;
+            expand.AutomationName(label + " " + item.Title);
+            rotation.Angle = expanded ? 180 : 0;
+        }
+        heading.Background = Brushes.Transparent;
+        heading.Focusable = true;
+        heading.AutomationName("待办详情 " + item.Title);
+        heading.MouseLeftButtonDown += (_, args) =>
+        {
+            if (IsDetailDoubleClick(heading, args))
+            {
+                args.Handled = true;
+                Toggle();
+            }
+        };
+        heading.KeyDown += (_, args) =>
+        {
+            if (args.Key != Key.Enter || args.IsRepeat)
+                return;
+            args.Handled = true;
+            Toggle();
+        };
+        Refresh();
+        actions.Children.Add(expand);
+        body.Children.Add(panel);
+    }
+
+    private bool IsDetailDoubleClick(DetailHeading heading, MouseButtonEventArgs args)
+    {
+        // Windows measures the distance between clicks in screen pixels.
+        Point position = heading.PointToScreen(args.GetPosition(heading));
+        if (pendingDetailClick is { } click && click.Key == heading.Key)
+        {
+            var range = System.Windows.Forms.SystemInformation.DoubleClickSize;
+            int delay = System.Windows.Forms.SystemInformation.DoubleClickTime;
+            uint elapsed = unchecked((uint)(args.Timestamp - click.Timestamp));
+            var dpi = VisualTreeHelper.GetDpi(heading);
+            const double pointerTolerance = 8;
+            if (elapsed <= delay &&
+                Math.Abs(position.X - click.Position.X) <= Math.Max(range.Width, pointerTolerance * dpi.DpiScaleX) &&
+                Math.Abs(position.Y - click.Position.Y) <= Math.Max(range.Height, pointerTolerance * dpi.DpiScaleY))
+                return true;
+        }
+        pendingDetailClick = (heading.Key, position, args.Timestamp);
+        return false;
+    }
+
+    private TextBox SelectableInfoText(TodoItem item, string label, string text, double size, string brush)
+    {
+        var box = Ui.Input(label, text);
+        box.IsReadOnly = true;
+        box.TextWrapping = TextWrapping.Wrap;
+        box.AcceptsReturn = true;
+        box.FontSize = size;
+        box.MinHeight = 0;
+        box.BorderThickness = new Thickness(0);
+        box.Padding = new Thickness(0);
+        box.Background = Brushes.Transparent;
+        box.SelectionOpacity = 0.42;
+        box.SetResourceReference(Control.ForegroundProperty, brush);
+        box.SetResourceReference(TextBoxBase.SelectionBrushProperty, "AccentBrush");
+        var menu = CreateMenu();
+        menu.MaxWidth = 276;
+        box.ContextMenu = menu;
+        box.ContextMenuOpening += (_, _) =>
+        {
+            PopulateItemMenu(menu, item);
+            string copyLabel = box.SelectionLength == 0 ? "复制这段文字" : "复制所选文字";
+            menu.Items.Insert(0, Menu(copyLabel, () =>
+            {
+                if (box.SelectionLength == 0)
+                    box.SelectAll();
+                box.Copy();
+            }, icon: "copy"));
+            menu.Items.Insert(1, MenuDivider());
+        };
+        return box;
+    }
+
     private void AnimateTaskChanges(TodoSnapshot prior)
     {
         var oldById = prior.Items.Where(item => item.Details.Id is not null).ToLookup(item => item.Details.Id);
@@ -499,7 +732,7 @@ internal sealed partial class NoteView : Border
             if (animated >= 4 || item.Details.Id is not { } id)
                 continue;
             var before = oldById[id].ToArray();
-            if (before.Length == 0 || before.Any(old => old.Done == item.Done && old.Details.Pinned == item.Details.Pinned))
+            if (before.Length == 0 || before.Any(old => old.Done == item.Done))
                 continue;
             ++animated;
             var row = taskRows[item];
@@ -514,7 +747,7 @@ internal sealed partial class NoteView : Border
         if (editWindow is null && SaveEdit is { } save)
         {
             editWindow = new CaptureWindow(settings.Theme, draft => save(item, draft), Workspace,
-                new TodoDraft(item.Title, item.Due, item.Details));
+                new TodoDraft(item.Title, item.Due, item.Details), true);
             editWindow.Closed += (_, _) => editWindow = null;
             editWindow.Show();
         }

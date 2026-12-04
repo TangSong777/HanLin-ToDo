@@ -23,6 +23,7 @@ internal sealed class TaskEditor : Border
     private readonly DeadlineTimeBox time;
     private readonly TextBlock error;
     private readonly TaskDetailsEditor detailsEditor;
+    private readonly TaskInfoEditor? infoEditor;
     private readonly Func<TodoDraft, string?> save;
     private readonly Action cancel;
     private Calendar? keyboardCalendar;
@@ -31,7 +32,7 @@ internal sealed class TaskEditor : Border
     private string hintText = "";
 
     public TaskEditor(TodoDraft draft, Func<TodoDraft, string?> save, Action cancel,
-        string workspace, bool expandDetails)
+        string workspace, bool editing, bool expandDetails)
     {
         this.save = save;
         this.cancel = cancel;
@@ -82,6 +83,11 @@ internal sealed class TaskEditor : Border
         schedule.Children.Add(time);
         fields.Children.Add(schedule);
 
+        if (editing)
+        {
+            infoEditor = new TaskInfoEditor(draft.Details.Info ?? []);
+            fields.Children.Add(infoEditor);
+        }
         detailsEditor = new TaskDetailsEditor(draft.Details, workspace);
         var details = new Expander
         {
@@ -140,10 +146,11 @@ internal sealed class TaskEditor : Border
         date.MinHeight = time.MinHeight = 34;
         cancelButton.Margin = new Thickness(0, 0, 6, 0);
         Child = CreateCaptureForm(fields, buttons);
-        hintText = "Tab 选日期，Enter 确认，再按 Enter 保存";
+        hintText = editing ? "" : "Tab 选日期，Enter 确认，再按 Enter 保存";
         ResetHint();
         title.PreviewKeyDown += OpenKeyboardCalendar;
         KeyDown += OnKey;
+        PreviewKeyDown += OnEnter;
     }
 
     private Grid CreateCaptureForm(StackPanel fields, StackPanel buttons)
@@ -237,9 +244,30 @@ internal sealed class TaskEditor : Border
             cancel();
             args.Handled = true;
         }
-        else if (args.Key == Key.Enter && (title.IsKeyboardFocused || date.IsKeyboardFocusWithin || time.IsKeyboardFocusWithin))
+    }
+
+    private void OnEnter(object sender, KeyEventArgs args)
+    {
+        if (args.Key != Key.Enter || IsPickerOpen ||
+            !(args.OriginalSource is TextBox || date.IsKeyboardFocusWithin || time.IsKeyboardFocusWithin))
+            return;
+
+        ModifierKeys modifiers = args.KeyboardDevice.Modifiers;
+        if (modifiers == ModifierKeys.None)
         {
             Commit();
+            args.Handled = true;
+        }
+        else if ((modifiers == ModifierKeys.Shift || modifiers == ModifierKeys.Control) &&
+            args.OriginalSource is TextBox { AcceptsReturn: true, IsReadOnly: false } box)
+        {
+            string lineBreak = Environment.NewLine;
+            if (box.MaxLength == 0 || box.Text.Length - box.SelectionLength + lineBreak.Length <= box.MaxLength)
+            {
+                int offset = box.SelectionStart;
+                box.SelectedText = lineBreak;
+                box.Select(offset + lineBreak.Length, 0);
+            }
             args.Handled = true;
         }
     }
@@ -285,6 +313,15 @@ internal sealed class TaskEditor : Border
             error.BringIntoView();
             return;
         }
+        if (infoEditor is not null)
+        {
+            if (!infoEditor.TryRead(out var info))
+            {
+                ShowError("每条补充信息请填写名称和内容，或移除该条。");
+                return;
+            }
+            details = details with { Info = info };
+        }
         string? message = save(new TodoDraft(name, due, details));
         if (message is not null)
             ShowError(message);
@@ -322,7 +359,8 @@ internal sealed class CaptureWindow : Window
 {
     private readonly TaskEditor editor;
 
-    public CaptureWindow(NoteTheme theme, Func<TodoDraft, string?> save, string workspace = "", TodoDraft? draft = null)
+    public CaptureWindow(NoteTheme theme, Func<TodoDraft, string?> save, string workspace = "",
+        TodoDraft? draft = null, bool expandDetails = true)
     {
         bool editing = draft is not null;
         string caption = editing ? "编辑待办" : "新建待办";
@@ -330,7 +368,7 @@ internal sealed class CaptureWindow : Window
         Title = "HanLin-ToDo · " + caption;
         FontFamily = Ui.Resolve(theme.Font);
         Icon = Ui.AppIcon();
-        Width = 402;
+        Width = editing ? 458 : 402;
         SizeToContent = SizeToContent.Height;
         MaxHeight = SystemParameters.WorkArea.Height - 32;
         ResizeMode = ResizeMode.NoResize;
@@ -346,7 +384,7 @@ internal sealed class CaptureWindow : Window
             if (error is null)
                 Close();
             return error;
-        }, Close, workspace, editing);
+        }, Close, workspace, editing, editing && expandDetails);
         Content = CreateFrame(theme, caption, editing ? "pencil" : "plus");
         ContentRendered += (_, _) => FocusEditor();
         SizeChanged += (_, args) =>

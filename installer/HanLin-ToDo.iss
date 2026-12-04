@@ -1,4 +1,5 @@
-#define MyAppName "HanLin-ToDo"
+#define HanLinProduct "ToDo"
+#define MyAppName "寒淋待办"
 #define SetupIntroZh "把待办便签放在 Windows 桌面。升级便携版时，可以选择原来的程序文件夹。"
 #define SetupIntroEn "Keep your tasks on the Windows desktop. To upgrade a portable copy, select its existing folder."
 
@@ -14,13 +15,12 @@
 
 [Setup]
 AppId={{2D0974C7-F89D-42AF-9C3E-409258E31C87}
-AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher=TangSong777
 VersionInfoProductName={#MyAppName}
+VersionInfoDescription={#MyAppName} 安装程序
 VersionInfoVersion={#MyAppVersion}
 DefaultDirName={code:DefaultInstallDir}
-DefaultGroupName={#MyAppName}
 PrivilegesRequired=lowest
 OutputBaseFilename=HanLin-ToDo-Setup-{#MyAppVersion}
 SetupIconFile=..\src\HanLin.ToDo\Assets\HanLin-ToDo.ico
@@ -34,7 +34,7 @@ Name: "{group}\HanLin-ToDo"; Filename: "{app}\HanLin-ToDo.exe"; WorkingDir: "{ap
 Name: "{group}\设置"; Filename: "{app}\HanLin-ToDo.exe"; Parameters: "--settings"; WorkingDir: "{app}"
 
 [Run]
-Filename: "{app}\HanLin-ToDo.exe"; WorkingDir: "{app}"; Description: "{cm:HanLinLaunch,{#MyAppName}}"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\HanLin-ToDo.exe"; WorkingDir: "{app}"; Description: "{cm:HanLinLaunch,{cm:HanLinToDoName}}"; Flags: postinstall nowait skipifsilent
 
 [Code]
 const RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';

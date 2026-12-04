@@ -101,7 +101,13 @@ public partial class App : Application
             note = new NoteView();
             note.Apply(preferences);
             note.NewRequested += ShowCapture;
-            note.SettingsRequested += ShowSettings;
+            note.SettingsRequested += () =>
+            {
+                if (PresentationSource.FromVisual(note) is HwndSource source)
+                    ShowSettings(Forms.Screen.FromHandle(source.Handle));
+                else
+                    ShowSettings();
+            };
             note.LockRequested += ToggleLock;
             note.CompletedRequested += () => ChangePreferences(preferences with { ShowCompleted = !preferences.ShowCompleted });
             note.DoneChanged += (item, done) => Mutate(() => tasks.SetDone(item, done));
@@ -148,7 +154,15 @@ public partial class App : Application
         }
         catch (Exception ex) when (IsExpected(ex) || ex is ArgumentException or InvalidOperationException)
         {
-            MessageBox.Show("HanLin-ToDo 启动失败。\n" + ex.Message, "HanLin-ToDo", MessageBoxButton.OK, MessageBoxImage.Error);
+            try
+            {
+                ConfirmDialog.StartupError(ex.Message);
+            }
+            catch (Exception error) when (IsExpected(error) || error is InvalidOperationException)
+            {
+                // The fallback also works when the application failed to initialize its WPF resources.
+                MessageBox.Show(ex.Message, "寒淋待办启动失败", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
             Shutdown(1);
         }
     }
@@ -330,35 +344,12 @@ public partial class App : Application
         {
             if (dialog.ShowDialog() != true)
                 return;
-            if (string.Equals(Path.GetFullPath(dialog.FileName), tasks.Path, StringComparison.OrdinalIgnoreCase))
-            {
-                note.ShowNotice("请选择另一个文件名，保留应用正在使用的任务文件。");
-                return;
-            }
-            var markdown = new StringBuilder().Append("# ").AppendLine(heading).AppendLine();
-            foreach (var item in items)
-            {
-                markdown.Append(item.Done ? "- [x] " : "- [ ] ").Append(item.Title);
-                if (item.Due is { } due)
-                    markdown.Append(" 📅 ").Append(due.ToFileText());
-                if (item.Details.Pinned)
-                    markdown.Append(" 📌");
-                if (item.Details.Tags is { Length: > 0 } tags)
-                    markdown.Append(" #").AppendJoin(" #", tags);
-                markdown.AppendLine();
-                foreach (var step in item.Details.Steps ?? [])
-                    markdown.Append(step.Done ? "  - [x] " : "  - [ ] ").AppendLine(step.Title);
-                if (item.Details.Memo is { } memo)
-                    foreach (string line in memo.ReplaceLineEndings("\n").Split('\n'))
-                        markdown.Append("  > ").AppendLine(line);
-                foreach (string attachment in item.Details.Attachments ?? [])
-                    markdown.Append("  - ").AppendLine(attachment);
-                foreach (var file in item.Details.Files ?? [])
-                    markdown.Append("  - [").Append(file.Name).Append("](")
-                        .Append(file.RelativePath.Replace('\\', '/')).AppendLine(")");
-            }
-            AtomicFile.Write(dialog.FileName, markdown.ToString());
+            tasks.ExportMarkdown(dialog.FileName, heading, items);
             note.ShowNotice($"已导出 {items.Count} 项任务。");
+        }
+        catch (WorkspaceAttachmentException ex)
+        {
+            note.ShowNotice(ex.Message);
         }
         catch (Exception ex) when (IsExpected(ex))
         {
@@ -369,7 +360,7 @@ public partial class App : Application
     private void DeliverReminders()
     {
         var now = DateTime.Now;
-        if (!noteVisible || !current.Items.Any(item => TaskFile.IsReminderDue(item, now)))
+        if (!noteVisible || current.NextReminder is not { } reminder || reminder > now)
             return;
         try
         {
@@ -389,7 +380,9 @@ public partial class App : Application
         }
     }
 
-    private void ShowSettings()
+    private void ShowSettings() => ShowSettings(Forms.Screen.FromPoint(Forms.Cursor.Position));
+
+    private void ShowSettings(Forms.Screen screen)
     {
         if (settingsWindow is null)
         {
@@ -397,7 +390,7 @@ public partial class App : Application
             {
                 settingsWindow = new SettingsWindow(preferences, startup.Command is not null,
                     Path.GetDirectoryName(tasks.Path)!, taskLocation.CanChoose ? taskLocation.DefaultDirectory : null,
-                    OpenTaskFile, OpenDataFolder, ApplySettings);
+                    OpenTaskFile, OpenDataFolder, ApplySettings, screen);
                 settingsWindow.Closed += (_, _) => settingsWindow = null;
                 settingsWindow.Show();
             }
@@ -432,6 +425,10 @@ public partial class App : Application
             try
             {
                 replacementSnapshot = TaskLocation.Prepare(directory, replacement, seed);
+            }
+            catch (WorkspaceAttachmentException ex)
+            {
+                return ex.Message;
             }
             catch (Exception ex) when (IsExpected(ex) || ex is ArgumentException or NotSupportedException)
             {
@@ -591,20 +588,21 @@ public partial class App : Application
 
     private void ReloadTasks()
     {
+        const string readError = "无法读取 todo.md，请检查工作目录、文件权限及编码。";
         try
         {
-            if (!tasks.HasChanged())
+            if (tasks.Reload(current) is not { } next)
                 return;
-            var next = tasks.Read(current);
-            if (ReferenceEquals(next, current))
-                return;
-            current = next;
-            note.UpdateTasks(current);
-            note.ShowNotice(null);
+            if (!ReferenceEquals(next, current))
+            {
+                current = next;
+                note.UpdateTasks(current);
+            }
+            note.ClearNotice(readError);
         }
         catch (Exception ex) when (IsExpected(ex))
         {
-            note.ShowNotice("无法读取 todo.md，请检查工作目录、文件权限及编码。");
+            note.ShowNotice(readError);
         }
     }
 
