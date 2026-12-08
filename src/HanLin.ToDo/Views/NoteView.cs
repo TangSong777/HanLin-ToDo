@@ -53,7 +53,6 @@ internal sealed partial class NoteView : Border
     // 列表刷新会重建全部行，样式查一次就够；主题换了（Ui.ThemeVersion 变）再取。
     private (int Version, Style Check, Style Row)? rowStyles;
 
-    public event Action? NewRequested;
     public event Action? SettingsRequested;
     public event Action? LockRequested;
     public event Action? TopMostRequested;
@@ -99,9 +98,6 @@ internal sealed partial class NoteView : Border
         var header = new DockPanel { LastChildFill = true, Height = 46, Margin = new Thickness(9, 0, 8, 0) };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(actions, Dock.Right);
-        actions.Children.Add(Ui.Button("新建待办", () => NewRequested?.Invoke(), "plus"));
-        topMostButton = Ui.Button("置顶显示", () => TopMostRequested?.Invoke(), "pin");
-        actions.Children.Add(topMostButton);
         expandAllButton = Ui.Button("全部展开补充信息", ToggleAllDetails, "chevron");
         expandAllButton.Visibility = Visibility.Collapsed;
         var expandGlyph = (FrameworkElement)expandAllButton.Content;
@@ -109,6 +105,8 @@ internal sealed partial class NoteView : Border
         expandAllRotation = new RotateTransform();
         expandGlyph.RenderTransform = expandAllRotation;
         actions.Children.Add(expandAllButton);
+        topMostButton = Ui.Button("置顶显示", () => TopMostRequested?.Invoke(), "pin");
+        actions.Children.Add(topMostButton);
         lockButton = Ui.Button("锁定位置和尺寸", () => LockRequested?.Invoke(), "unlock");
         actions.Children.Add(lockButton);
         actions.Children.Add(Ui.Button("设置", () => SettingsRequested?.Invoke(), "settings"));

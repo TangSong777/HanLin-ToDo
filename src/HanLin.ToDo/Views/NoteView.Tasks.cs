@@ -65,11 +65,6 @@ internal sealed partial class NoteView
         quickInput.MinHeight = 32;
         quickInput.MaxLength = 300;
         var quickRow = new DockPanel();
-        var add = Ui.Button("添加", SubmitQuickTask, "plus");
-        add.Margin = new Thickness(4, 0, 0, 0);
-        add.VerticalAlignment = VerticalAlignment.Center;
-        DockPanel.SetDock(add, Dock.Right);
-        quickRow.Children.Add(add);
         quickDate = new DatePicker
         {
             Style = (Style)Application.Current.FindResource("QuickDatePicker"),
