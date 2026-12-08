@@ -15,6 +15,9 @@ internal sealed partial class TaskFile
     private string ArchiveDirectory => IOPath.Combine(Workspace, AttachmentStore.ArchiveFolderName);
     private string ArchivePath => IOPath.Combine(ArchiveDirectory, ArchiveFileName);
     private string JournalPath => IOPath.Combine(ArchiveDirectory, ".待办归档事务.json");
+    private string? cachedArchive;
+    private (DateTime Stamp, long Length)? cachedArchiveStamp;
+    private int archiveReads;
 
     private sealed record TaskDocuments(string Active, string Archived)
     {
@@ -43,7 +46,28 @@ internal sealed partial class TaskFile
         }
     }
 
-    private TaskDocuments ReadFiles() => new(ReadText(Path), ReadText(ArchivePath));
+    private TaskDocuments ReadFiles() => new(ReadText(Path), ReadArchive());
+
+    // 已完成文件只在归档或重开任务时变化；按时间戳与长度复用上一次读取，避免每次勾选都重读整份归档。
+    private string ReadArchive()
+    {
+        // 定期强制重读，避免外部编辑器在时间戳与长度都不变时改内容。
+        bool refresh = ++archiveReads >= 30;
+        var stamp = GetFileStamp(ArchivePath);
+        if (!refresh && cachedArchive is not null && stamp == cachedArchiveStamp)
+            return cachedArchive;
+        string text = ReadText(ArchivePath);
+        cachedArchive = text;
+        cachedArchiveStamp = stamp;
+        archiveReads = 0;
+        return text;
+    }
+
+    private void InvalidateArchiveCache()
+    {
+        cachedArchive = null;
+        cachedArchiveStamp = null;
+    }
 
     public TodoSnapshot ReadAndArchive(TodoSnapshot? known = null)
     {
@@ -98,7 +122,10 @@ internal sealed partial class TaskFile
         }
 
         if (before.Archived == after.Archived && moves.Count == 0)
+        {
+            TaskBackups.Keep(Path);
             AtomicFile.Write(Path, after.Active, CheckUnchanged);
+        }
         else
         {
             Directory.CreateDirectory(ArchiveDirectory);
@@ -201,15 +228,19 @@ internal sealed partial class TaskFile
         void Replace(string path, string previous, string next)
         {
             if (previous != next)
+            {
+                TaskBackups.Keep(path);
                 AtomicFile.Write(path, next, () =>
                 {
                     if (ReadText(path) != previous)
                         throw new IOException("待办归档期间文件被外部修改，已保留任务和附件。");
                 });
+            }
         }
 
         Replace(ArchivePath, current.Archived, after.Archived);
         Replace(Path, current.Active, after.Active);
+        InvalidateArchiveCache();
         if (ReadFiles() != after)
             throw new IOException("待办归档期间文件被外部修改，已保留任务和附件。");
         foreach (var move in moves)

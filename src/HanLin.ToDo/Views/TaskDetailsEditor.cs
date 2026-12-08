@@ -10,6 +10,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Markup;
+using System.Threading.Tasks;
 
 namespace HanLin.ToDo;
 
@@ -149,10 +150,8 @@ internal sealed class TaskDetailsEditor : StackPanel
         Children.Add(addFiles);
         RenderFiles();
 
-        Field("附件和链接", filesPanel);
-        var browse = Ui.Button("选择本地文件", Browse);
-        browse.HorizontalAlignment = HorizontalAlignment.Left;
-        Children.Add(browse);
+        Field("链接", filesPanel);
+        Children.Add(Ui.Text("本地文件请用上方「添加文件…」复制进便签；旧版本记录仍可打开或移除。", 12, "MutedBrush"));
         linkInput = Ui.Input("链接地址");
         linkInput.MaxLength = 2048;
         Children.Add(AddLine(linkInput, "添加链接", AddLink));
@@ -260,32 +259,69 @@ internal sealed class TaskDetailsEditor : StackPanel
         }
     }
 
-    private void BrowseFiles()
+    private async void BrowseFiles()
     {
         var browser = new OpenFileDialog { Multiselect = true, Title = "选择要复制进便签的附件", CheckFileExists = true };
         if (browser.ShowDialog() != true)
             return;
-        int added = 0;
-        foreach (string path in browser.FileNames)
+        string[] selected = browser.FileNames;
+        if (selected.Length == 0)
+            return;
+        ShowNotice("正在复制附件…");
+        List<TodoFile> imported;
+        int tooLarge;
+        int failed;
+        try
         {
-            try
+            // 整批只读一次任务文件；大文件复制放到线程池，设置窗口不会僵住。
+            (imported, tooLarge, failed) = await Task.Run(() =>
             {
-                var file = AttachmentStore.Import(workspace, path);
-                if (files.Any(old => string.Equals(old.RelativePath, file.RelativePath, StringComparison.OrdinalIgnoreCase)))
-                    continue;
-                files.Add(file);
-                added++;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
-            {
-            }
+                var snapshot = TaskLocation.FileIn(workspace).Read();
+                var list = new List<TodoFile>();
+                int large = 0;
+                int bad = 0;
+                foreach (string path in selected)
+                {
+                    try
+                    {
+                        list.Add(AttachmentStore.Import(workspace, path, snapshot));
+                    }
+                    catch (AttachmentTooLargeException)
+                    {
+                        large++;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+                    {
+                        bad++;
+                    }
+                }
+                return (list, large, bad);
+            });
+        }
+        catch (Exception)
+        {
+            ShowNotice("无法复制所选文件。");
+            return;
+        }
+        if (!IsLoaded)
+            return;
+        int added = 0;
+        foreach (var file in imported)
+        {
+            if (files.Any(old => string.Equals(old.RelativePath, file.RelativePath, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            files.Add(file);
+            added++;
         }
         if (added == 0)
         {
-            ShowNotice("这些文件已经在任务里了。");
+            ShowNotice(tooLarge > 0 ? "文件超过 200 MB，未添加。"
+                : failed > 0 ? "附件无法读取，未添加。" : "这些文件已经在任务里了。");
             return;
         }
-        ShowNotice(null);
+        ShowNotice(tooLarge > 0 ? "已添加 " + added + " 个附件，" + tooLarge + " 个超过 200 MB 未添加。"
+            : failed > 0 ? "已添加 " + added + " 个附件，" + failed + " 个无法读取。"
+            : null);
         RenderFiles();
     }
 
@@ -332,17 +368,6 @@ internal sealed class TaskDetailsEditor : StackPanel
         }
     }
 
-    private void Browse()
-    {
-        var browser = new OpenFileDialog { Multiselect = true, Title = "选择任务附件", CheckFileExists = true };
-        if (browser.ShowDialog() != true)
-            return;
-        foreach (string path in browser.FileNames)
-            if (!attachments.Contains(path, StringComparer.OrdinalIgnoreCase))
-                attachments.Add(path);
-        RenderAttachments();
-    }
-
     private void AddLink()
     {
         if (!TryMakeLink(linkInput.Text, out var link))
@@ -360,10 +385,15 @@ internal sealed class TaskDetailsEditor : StackPanel
     private void RenderAttachments()
     {
         filesPanel.Children.Clear();
+        if (attachments.Count == 0)
+        {
+            filesPanel.Children.Add(Ui.Text("还没有链接。", 12, "MutedBrush"));
+            return;
+        }
         foreach (string path in attachments)
         {
             var row = new DockPanel();
-            var remove = Ui.Button("移除附件", () => { attachments.Remove(path); RenderAttachments(); }, "close");
+            var remove = Ui.Button("移除", () => { attachments.Remove(path); RenderAttachments(); }, "close");
             DockPanel.SetDock(remove, Dock.Right);
             row.Children.Add(remove);
             string name = TryMakeLink(path, out _) ? path : Path.GetFileName(path);

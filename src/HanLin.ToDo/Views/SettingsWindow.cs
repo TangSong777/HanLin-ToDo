@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -30,13 +31,16 @@ internal sealed class SettingsWindow : Window
     private readonly CheckBox startup;
     private readonly TextBlock sizeLockHint = Ui.Text("解锁便签后可调整尺寸和界面比例。", 12, "MutedBrush");
     private readonly TextBlock message = Ui.Text("", 12, "OverdueBrush");
+    private readonly Func<Task<(int Removed, long Bytes, string? Error)>> cleanAttachments;
     private int displayedWidth;
     private int displayedHeight;
     private int displayedScale;
 
     public SettingsWindow(NotePreferences preferences, bool startWithWindows, string currentDirectory, string? defaultDirectory,
-        Action openTasks, Action openFolder, Func<NoteTheme, bool, string, string?> save, Forms.Screen screen)
+        Action openTasks, Action openFolder, Func<NoteTheme, bool, string, string?> save,
+        Func<Task<(int Removed, long Bytes, string? Error)>> cleanAttachments, Forms.Screen screen)
     {
+        this.cleanAttachments = cleanAttachments;
         var theme = preferences.Theme;
         Ui.ConfigureText(this);
         Ui.SetTheme(new NoteTheme(), Resources);
@@ -58,6 +62,8 @@ internal sealed class SettingsWindow : Window
         card.SetResourceReference(Border.BorderBrushProperty, "EdgeBrush");
         RenderOptions.SetClearTypeHint(card, ClearTypeHint.Enabled);
         Content = card;
+        // 点击空白处时释放键盘焦点，避免焦点描线停留在按钮上。
+        PreviewMouseDown += (_, e) => FocusCues.ReleaseFocusOnBlank(this, e.OriginalSource);
 
         var header = CreateHeader();
         DockPanel.SetDock(header, Dock.Top);
@@ -123,6 +129,38 @@ internal sealed class SettingsWindow : Window
         var dataActions = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
         dataActions.Children.Add(Ui.Button("打开数据文件夹", openFolder));
         dataActions.Children.Add(Ui.Button("打开任务文件", openTasks));
+        Button? cleanButton = null;
+        cleanButton = Ui.Button("清理未引用附件", async () =>
+        {
+            if (MessageBox.Show(this, "附件目录里没有被任何任务引用的文件会被移到系统回收站，可以从回收站还原。", "清理未引用附件",
+                    MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
+                return;
+            if (cleanButton is not null)
+                cleanButton.IsEnabled = false;
+            try
+            {
+                var result = await cleanAttachments();
+                if (!IsLoaded)
+                    return;
+                if (result.Error is { } error)
+                    ShowError(error);
+                else
+                    ShowInfo(result.Removed == 0
+                        ? "没有未引用的附件。"
+                        : "已清理 " + result.Removed + " 个未引用附件，释放 " + FormatBytes(result.Bytes) + "，可在回收站还原。");
+            }
+            catch (Exception ex)
+            {
+                if (IsLoaded)
+                    ShowError("清理失败：" + ex.Message);
+            }
+            finally
+            {
+                if (cleanButton is not null)
+                    cleanButton.IsEnabled = true;
+            }
+        });
+        dataActions.Children.Add(cleanButton);
         data.Children.Add(dataActions);
         about.Children.Add(Ui.Heading("寒淋待办", 19));
         string? version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3);
@@ -372,12 +410,27 @@ internal sealed class SettingsWindow : Window
 
     private static string DimensionText(int value) => value.ToString(CultureInfo.InvariantCulture);
 
+    private static string FormatBytes(long bytes) => bytes >= 1024 * 1024
+        ? (bytes / (1024.0 * 1024)).ToString("0.#", CultureInfo.InvariantCulture) + " MB"
+        : bytes >= 1024
+            ? (bytes / 1024.0).ToString("0.#", CultureInfo.InvariantCulture) + " KB"
+            : bytes + " B";
+
     private static bool TryDimension(string value, out int dimension) =>
         int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out dimension)
         && dimension is > 0 and <= NoteTheme.MaximumDimension;
 
     private void ShowError(string text)
     {
+        message.SetResourceReference(TextBlock.ForegroundProperty, "OverdueBrush");
+        message.Text = text;
+        message.Visibility = Visibility.Visible;
+        message.BringIntoView();
+    }
+
+    private void ShowInfo(string text)
+    {
+        message.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
         message.Text = text;
         message.Visibility = Visibility.Visible;
         message.BringIntoView();

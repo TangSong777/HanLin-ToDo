@@ -18,11 +18,13 @@ internal sealed record TodoFile
 }
 
 internal sealed class WorkspaceAttachmentException(string message) : IOException(message);
+internal sealed class AttachmentTooLargeException(string message) : IOException(message);
 
 internal static class AttachmentStore
 {
     public const string FolderName = "Attachments";
     public const string ArchiveFolderName = "归档";
+    public const long MaxFileSize = 200L * 1024 * 1024;
 
     public static string Root(string directory) => Path.Combine(directory, FolderName);
     private static string ArchiveRoot(string directory) => Root(Path.Combine(directory, ArchiveFolderName));
@@ -170,14 +172,16 @@ internal static class AttachmentStore
         }
     }
 
-    public static TodoFile Import(string directory, string source)
+    public static TodoFile Import(string directory, string source, TodoSnapshot? snapshot = null)
     {
         var info = new FileInfo(source);
         if (!info.Exists)
             throw new FileNotFoundException("找不到文件。", source);
+        if (info.Length > MaxFileSize)
+            throw new AttachmentTooLargeException("文件超过 200 MB，未添加。");
         string folder = Root(directory);
         Directory.CreateDirectory(folder);
-        var known = TaskFile.AttachmentLinks(TaskLocation.FileIn(directory).Read())
+        var known = TaskFile.AttachmentLinks(snapshot ?? TaskLocation.FileIn(directory).Read())
             .Where(link => string.Equals(link.OriginalPath, info.FullName, StringComparison.OrdinalIgnoreCase))
             .DistinctBy(link => link.RelativePath, StringComparer.OrdinalIgnoreCase);
         string? target = known.Select(link => ManagedCopy(directory, link))
@@ -191,6 +195,34 @@ internal static class AttachmentStore
             Size = info.Length,
             Added = DateTime.Now
         };
+    }
+
+    // 没有被任何任务（含回收站、已完成归档）引用的附件副本；在设置页手动清理时删除。
+    public static string[] Orphans(string directory, TodoSnapshot snapshot)
+    {
+        var referenced = TaskFile.AttachmentLinks(snapshot)
+            .Select(file => ResolvedPath(directory, file))
+            .OfType<string>()
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = true
+        };
+        // 归档附件位于 Attachments\归档 下，已经包含在 Root 的递归范围里，无需再扫一次。
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string root = Root(directory);
+        if (Directory.Exists(root))
+        {
+            foreach (string path in Directory.EnumerateFiles(root, "*", options))
+            {
+                string full = Path.GetFullPath(path);
+                if (!referenced.Contains(full))
+                    found.Add(full);
+            }
+        }
+        return [.. found];
     }
 
     private static string Target(string folder, FileInfo source)
@@ -249,9 +281,12 @@ internal static class AttachmentStore
 
     public static void DeleteCopy(string directory, TodoFile file)
     {
+        string path = FullPath(directory, file);
         try
         {
-            File.Delete(FullPath(directory, file));
+            // 改名后的旧副本也走系统回收站，误删或改名后仍能找回。
+            if (!RecycleBin.Delete(path))
+                File.Delete(path);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
