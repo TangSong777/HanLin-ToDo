@@ -109,6 +109,7 @@ internal sealed record NotePreferences
     public int? Left { get; init; }
     public int? Top { get; init; }
     public bool Locked { get; init; }
+    public bool Pinned { get; init; }
     public bool ShowCompleted { get; init; }
     public string TaskView { get; init; } = TodoViews.All;
     public TaskSort Sort { get; init; } = TaskSort.Due;
