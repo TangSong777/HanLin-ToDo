@@ -27,6 +27,9 @@ internal sealed partial class NoteView : Border
     private readonly FrameworkElement dragGrip;
     private readonly FrameworkElement sizeGrip;
     private readonly Button completedButton;
+    private readonly Button topMostButton;
+    private readonly Button expandAllButton;
+    private readonly RotateTransform expandAllRotation;
     private readonly ScrollViewer taskScroll;
     private readonly StackPanel taskList = new() { Margin = new Thickness(11, 2, 11, 6) };
     private readonly StackPanel pending = new();
@@ -37,6 +40,7 @@ internal sealed partial class NoteView : Border
     private NotePreferences settings = new();
     private CaptureWindow? editWindow;
     private readonly HashSet<string> expandedDetails = new(StringComparer.Ordinal);
+    private readonly HashSet<string> detailKeys = new(StringComparer.Ordinal);
     // Keep the task key even when a refresh replaces the heading between clicks.
     private (string Key, Point Position, int Timestamp)? pendingDetailClick;
     private DateTime lastRender;
@@ -52,6 +56,7 @@ internal sealed partial class NoteView : Border
     public event Action? NewRequested;
     public event Action? SettingsRequested;
     public event Action? LockRequested;
+    public event Action? TopMostRequested;
     public event Action? CompletedRequested;
     public event Action<TodoItem, bool>? DoneChanged;
     public Func<TodoItem, TodoDraft, string?>? SaveEdit { get; set; }
@@ -95,6 +100,15 @@ internal sealed partial class NoteView : Border
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         DockPanel.SetDock(actions, Dock.Right);
         actions.Children.Add(Ui.Button("新建待办", () => NewRequested?.Invoke(), "plus"));
+        topMostButton = Ui.Button("置顶显示", () => TopMostRequested?.Invoke(), "pin");
+        actions.Children.Add(topMostButton);
+        expandAllButton = Ui.Button("全部展开补充信息", ToggleAllDetails, "chevron");
+        expandAllButton.Visibility = Visibility.Collapsed;
+        var expandGlyph = (FrameworkElement)expandAllButton.Content;
+        expandGlyph.RenderTransformOrigin = new Point(0.5, 0.5);
+        expandAllRotation = new RotateTransform();
+        expandGlyph.RenderTransform = expandAllRotation;
+        actions.Children.Add(expandAllButton);
         lockButton = Ui.Button("锁定位置和尺寸", () => LockRequested?.Invoke(), "unlock");
         actions.Children.Add(lockButton);
         actions.Children.Add(Ui.Button("设置", () => SettingsRequested?.Invoke(), "settings"));
@@ -261,6 +275,16 @@ internal sealed partial class NoteView : Border
             else
                 lockButton.Background = Brushes.Transparent;
         }
+        if (!initialized || previous.Pinned != settings.Pinned)
+        {
+            string label = settings.Pinned ? "已置顶显示，点击取消" : "置顶显示";
+            topMostButton.ToolTip = label;
+            topMostButton.AutomationName(label);
+            if (settings.Pinned)
+                topMostButton.SetResourceReference(Control.BackgroundProperty, "TintBrush");
+            else
+                topMostButton.Background = Brushes.Transparent;
+        }
         if (!initialized || previous.ShowCompleted != settings.ShowCompleted || previous.TaskView != settings.TaskView
             || previous.Sort != settings.Sort
             || previous.Theme.Size != theme.Size || previous.Theme.Padding != theme.Padding)
@@ -415,6 +439,7 @@ internal sealed partial class NoteView : Border
                 (Style)Application.Current.FindResource("SoftCheck"),
                 (Style)Application.Current.FindResource("SoftTaskRow"));
         taskList.MinHeight = 0;
+        detailKeys.Clear();
         ClearTaskDrag();
         SetAttachmentHover(null);
         Ui.DismissToolTip(taskScroll);
@@ -429,6 +454,7 @@ internal sealed partial class NoteView : Border
         if (view == TodoViews.Trash && query.Length == 0)
         {
             RenderTrash();
+            UpdateExpandAllButton();
             if (focusedIndex >= 0)
                 viewButton.Focus();
             return;
@@ -468,6 +494,7 @@ internal sealed partial class NoteView : Border
                 completed.Children.Add(hint);
             }
         }
+        UpdateExpandAllButton();
         if (focusedIndex >= 0)
             RestoreTaskCheckFocus(oldRows[focusedIndex].Key, focusedIndex);
     }
@@ -566,7 +593,10 @@ internal sealed partial class NoteView : Border
         var body = new StackPanel();
         body.Children.Add(grid);
         if (!selecting && HasInlineDetails(item))
+        {
+            detailKeys.Add(DetailKeyOf(item));
             AddInlineDetails(item, heading, actions, body);
+        }
         Grid.SetColumn(actions, 3);
         grid.Children.Add(actions);
 
@@ -617,7 +647,41 @@ internal sealed partial class NoteView : Border
 
     private sealed class DetailHeading(TodoItem item) : Border
     {
-        public string Key { get; } = item.Details.Id ?? item.Offset.ToString(CultureInfo.InvariantCulture) + ":" + item.Line;
+        public string Key { get; } = DetailKeyOf(item);
+    }
+
+    private static string DetailKeyOf(TodoItem item) =>
+        item.Details.Id ?? item.Offset.ToString(CultureInfo.InvariantCulture) + ":" + item.Line;
+
+    // 一键展开/收起当前列表里所有带补充信息的任务。
+    private void ToggleAllDetails()
+    {
+        if (detailKeys.Count == 0)
+            return;
+        bool expanded = detailKeys.All(expandedDetails.Contains);
+        foreach (string key in detailKeys)
+        {
+            if (expanded)
+                expandedDetails.Remove(key);
+            else
+                expandedDetails.Add(key);
+        }
+        Render();
+    }
+
+    private void UpdateExpandAllButton()
+    {
+        if (detailKeys.Count == 0)
+        {
+            expandAllButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+        expandAllButton.Visibility = Visibility.Visible;
+        bool expanded = detailKeys.All(expandedDetails.Contains);
+        expandAllRotation.Angle = expanded ? 180 : 0;
+        string label = expanded ? "全部收起补充信息" : "全部展开补充信息";
+        expandAllButton.ToolTip = label;
+        expandAllButton.AutomationName(label);
     }
 
     // 没有补充信息、附件或链接的任务不生成折叠面板，列表里绝大多数普通任务因此少建一整棵视觉树。

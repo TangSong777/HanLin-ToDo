@@ -118,6 +118,7 @@ public partial class App : Application
                     ShowSettings();
             };
             note.LockRequested += ToggleLock;
+            note.TopMostRequested += () => ChangePreferences(preferences with { Pinned = !preferences.Pinned });
             note.CompletedRequested += () => ChangePreferences(preferences with { ShowCompleted = !preferences.ShowCompleted });
             note.DoneChanged += (item, done) => Mutate(() => tasks.SetDone(item, done));
             note.SaveEdit = (item, draft) => Mutate(() => tasks.Edit(item, draft));

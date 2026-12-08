@@ -26,6 +26,8 @@ internal sealed class DesktopSurface : IDisposable
     private Forms.Screen? moveScreen;
     private Rectangle moveWorkArea;
     private ResizeEdge resizeEdges;
+    private bool topMost;
+    private int pendingZOrder;
     private bool dragging;
     private bool movedPastThreshold;
     private bool disposed;
@@ -74,6 +76,30 @@ internal sealed class DesktopSurface : IDisposable
         position = next.Left is int left && next.Top is int top ? new Point(left, top) : null;
         if (!dragging)
             PositionWindow(position);
+        if (next.Pinned != topMost)
+        {
+            topMost = next.Pinned;
+            ApplyTopMost();
+        }
+    }
+
+    // 置顶用 SetWindowPos 切换，窗口的 WindowPosChanging 钩子会放行这两个请求。
+    private void ApplyTopMost()
+    {
+        if (source is not { IsDisposed: false } host)
+            return;
+        // Windows 在 WM_WINDOWPOSCHANGING 里把 HWND_TOPMOST 解析成具体层叠位置，
+        // 钩子无法凭 InsertAfter 分辨显式请求，所以用这个标记放行并改写目标层。
+        pendingZOrder = topMost ? 1 : 2;
+        try
+        {
+            Native.SetWindowPos(host.Handle, topMost ? Native.TopMostWindow : Native.NotTopMostWindow,
+                0, 0, 0, 0, Native.NoMove | Native.NoSize | Native.NoActivate);
+        }
+        finally
+        {
+            pendingZOrder = 0;
+        }
     }
 
     public void SetVisible(bool visible)
@@ -99,6 +125,8 @@ internal sealed class DesktopSurface : IDisposable
             Native.SetWindowPos(host.Handle, Native.BottomWindow, 0, 0, 0, 0,
                 Native.NoMove | Native.NoSize | Native.NoActivate
                 | (visible ? Native.ShowWindow : Native.HideWindow | Native.NoZOrder));
+        if (visible && topMost)
+            ApplyTopMost();
     }
 
     public void EndDrag()
@@ -160,6 +188,8 @@ internal sealed class DesktopSurface : IDisposable
         }));
         source.RootVisual = view;
         PositionWindow(position);
+        // Explorer 重建桌面会新建宿主窗口，置顶状态要重新应用。
+        ApplyTopMost();
     }
 
     private void PositionWindow(Point? target, Forms.Screen? screen = null)
@@ -213,13 +243,26 @@ internal sealed class DesktopSurface : IDisposable
             var change = Marshal.PtrToStructure<Native.WindowPos>(lParam);
             if ((change.Flags & Native.NoZOrder) == 0)
             {
-                // Let focus change in place. For stacking requests, Windows clamps HWND_BOTTOM
-                // just above the owner, including when Explorer restores ordinary windows.
-                change.Flags |= Native.NoOwnerZOrder;
-                if ((change.Flags & Native.NoActivate) == 0)
+                if (pendingZOrder != 0)
+                {
+                    change.InsertAfter = pendingZOrder == 1 ? Native.TopMostWindow : Native.NotTopMostWindow;
+                    change.Flags &= ~Native.NoZOrder;
+                }
+                else if (topMost)
+                {
+                    // 置顶期间忽略普通层叠请求，窗口保持在上层，不会被点回桌面层。
                     change.Flags |= Native.NoZOrder;
-                else
-                    change.InsertAfter = Native.BottomWindow;
+                }
+                else if (!topMost)
+                {
+                    // Let focus change in place. For stacking requests, Windows clamps HWND_BOTTOM
+                    // just above the owner, including when Explorer restores ordinary windows.
+                    change.Flags |= Native.NoOwnerZOrder;
+                    if ((change.Flags & Native.NoActivate) == 0)
+                        change.Flags |= Native.NoZOrder;
+                    else
+                        change.InsertAfter = Native.BottomWindow;
+                }
                 Marshal.StructureToPtr(change, lParam, false);
             }
         }
@@ -373,6 +416,8 @@ internal static class Native
     public const int Popup = unchecked((int)0x80000000);
     public const int ToolWindow = 0x00000080;
     public static readonly IntPtr BottomWindow = new(1);
+    public static readonly IntPtr TopMostWindow = new(-1);
+    public static readonly IntPtr NotTopMostWindow = new(-2);
     public const int OwnerWindow = 4;
     public const uint NoSize = 0x0001;
     public const uint NoMove = 0x0002;
