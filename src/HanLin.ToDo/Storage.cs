@@ -150,6 +150,7 @@ internal sealed class PreferencesFile(string path)
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
+            TaskBackups.PreserveCorrupt(path);
             warning = "读取设置失败。便签以默认外观打开。";
             return new();
         }

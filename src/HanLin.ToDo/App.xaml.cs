@@ -9,6 +9,7 @@ using System.Security;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -53,6 +54,14 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        // 运行期异常至少留下可查的记录；没有日志时只能看到窗口直接消失。
+        AppDomain.CurrentDomain.UnhandledException += (_, args) => LogError("AppDomain", args.ExceptionObject as Exception);
+        DispatcherUnhandledException += (_, args) => LogError("Dispatcher", args.Exception);
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+        {
+            LogError("TaskScheduler", args.Exception);
+            args.SetObserved();
+        };
         try
         {
             string? alternate = DataDirectoryArgument(e.Args);
@@ -125,6 +134,7 @@ public partial class App : Application
             note.ExportRequested += ExportTasks;
             desktop = new DesktopSurface(note, preferences, SavePlacement);
             note.Workspace = Path.GetDirectoryName(tasks.Path)!;
+            current = CleanOldTrash();
             note.UpdateTasks(current);
             note.ShowNotice(warning);
             CreateTray();
@@ -390,7 +400,7 @@ public partial class App : Application
             {
                 settingsWindow = new SettingsWindow(preferences, startup.Command is not null,
                     Path.GetDirectoryName(tasks.Path)!, taskLocation.CanChoose ? taskLocation.DefaultDirectory : null,
-                    OpenTaskFile, OpenDataFolder, ApplySettings, screen);
+                    OpenTaskFile, OpenDataFolder, ApplySettings, CleanUnusedAttachments, screen);
                 settingsWindow.Closed += (_, _) => settingsWindow = null;
                 settingsWindow.Show();
             }
@@ -563,6 +573,79 @@ public partial class App : Application
         else
             applied = applied with { Left = null, Top = null };
         ChangePreferences(applied, keepLockedGeometry: false);
+    }
+
+    private static void LogError(string source, Exception? error)
+    {
+        try
+        {
+            string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "HanLin-ToDo", "logs");
+            Directory.CreateDirectory(folder);
+            string path = Path.Combine(folder, "error.log");
+            if (File.Exists(path) && new FileInfo(path).Length > 512 * 1024)
+                File.Move(path, path + ".1", overwrite: true);
+            File.AppendAllText(path,
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {source}{Environment.NewLine}{error}{Environment.NewLine}{Environment.NewLine}");
+        }
+        catch (Exception)
+        {
+            // 记日志失败不能反过来影响程序。
+        }
+    }
+
+    private const int TrashRetentionDays = 365;
+
+    // 回收站只保留最近一年，启动时顺手清掉过期条目。
+    private TodoSnapshot CleanOldTrash()
+    {
+        DateTime cutoff = DateTime.Now.AddDays(-TrashRetentionDays);
+        // 刚读入的快照里没有过期条目时不再重读整份任务文件。
+        if (!current.Catalog.Deleted.Any(entry => entry.DeletedAt is { } at && at < cutoff))
+            return current;
+        try
+        {
+            return tasks.CleanTrash(cutoff);
+        }
+        catch (Exception ex) when (IsExpected(ex))
+        {
+            return current;
+        }
+    }
+
+    private async Task<(int Removed, long Bytes, string? Error)> CleanUnusedAttachments()
+    {
+        try
+        {
+            string directory = Path.GetDirectoryName(tasks.Path)!;
+            // 逐个移入回收站可能较慢，放到线程池，设置窗口不会僵住。
+            return await Task.Run(() =>
+            {
+                // 以磁盘上的最新任务为准，避免设置窗口打开期间的改动被误判为孤儿。
+                var snapshot = tasks.Read();
+                int removed = 0;
+                long bytes = 0;
+                foreach (string path in AttachmentStore.Orphans(directory, snapshot))
+                {
+                    try
+                    {
+                        long size = new FileInfo(path).Length;
+                        // 孤儿附件也走系统回收站，误清理后还能还原。
+                        if (!RecycleBin.Delete(path))
+                            File.Delete(path);
+                        removed++;
+                        bytes += size;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                    }
+                }
+                return (removed, bytes, (string?)null);
+            });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (0, 0, "清理失败：" + ex.Message);
+        }
     }
 
     private string? Mutate(Func<TodoSnapshot> change)

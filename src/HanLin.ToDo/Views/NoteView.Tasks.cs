@@ -14,6 +14,7 @@ namespace HanLin.ToDo;
 
 internal sealed partial class NoteView
 {
+    private readonly DispatcherTimer searchDelay = new() { Interval = TimeSpan.FromMilliseconds(180) };
     private TextBox quickInput = null!;
     private DatePicker quickDate = null!;
     private System.Windows.Controls.Calendar? quickKeyboardCalendar;
@@ -118,7 +119,17 @@ internal sealed partial class NoteView
 
         searchInput = Ui.Input("搜索待办");
         searchInput.MaxLength = 300;
-        searchInput.TextChanged += (_, _) => Render();
+        // 输入时先等 180ms，避免每个字符都重建整张列表。
+        searchDelay.Tick += (_, _) =>
+        {
+            searchDelay.Stop();
+            Render();
+        };
+        searchInput.TextChanged += (_, _) =>
+        {
+            searchDelay.Stop();
+            searchDelay.Start();
+        };
         searchRow = new DockPanel { Margin = new Thickness(0, 5, 0, 0), Visibility = Visibility.Collapsed };
         var closeSearch = Ui.Button("关闭搜索", CloseSearch, "close");
         closeSearch.Margin = new Thickness(4, 0, 0, 0);
@@ -309,6 +320,7 @@ internal sealed partial class NoteView
 
     private void CloseSearch()
     {
+        searchDelay.Stop();
         searchRow.Visibility = Visibility.Collapsed;
         searchInput.Clear();
         quickInput.Focus();
@@ -357,7 +369,7 @@ internal sealed partial class NoteView
         if (ActiveView != TodoViews.Trash || SearchQuery.Length > 0)
         {
             menu.Items.Add(Menu("批量选择", () => { selecting = true; Render(); }));
-            menu.Items.Add(Menu("导出当前任务", () => ExportRequested?.Invoke(
+            menu.Items.Add(Menu("导出当前视图", () => ExportRequested?.Invoke(
                 SearchQuery.Length > 0 ? "搜索结果" : TodoViews.Label(ActiveView), VisibleTasks())));
         }
         menu.Items.Add(MenuDivider());
@@ -439,8 +451,11 @@ internal sealed partial class NoteView
     private void RenderTrash()
     {
         completedButton.Visibility = Visibility.Collapsed;
-        taskCount.Text = $"{snapshot.Catalog.Deleted.Length} 项";
-        foreach (var item in snapshot.Catalog.Deleted)
+        var trash = snapshot.Catalog.Deleted;
+        taskCount.Text = $"{trash.Length} 项";
+        // 条目按删除时间从新到旧排列，只铺最近的一批，避免一年积累的回收站拖慢渲染。
+        var recent = trash.Length <= TrashRowLimit ? trash : trash[..TrashRowLimit];
+        foreach (var item in recent)
         {
             var row = new DockPanel { Margin = new Thickness(4, 3, 2, 1) };
             var restore = Ui.Button("恢复", () => RestoreRequested?.Invoke(item.Id));
@@ -453,11 +468,17 @@ internal sealed partial class NoteView
             row.Children.Add(title);
             pending.Children.Add(row);
         }
-        if (snapshot.Catalog.Deleted.Length == 0)
+        if (trash.Length == 0)
         {
             var empty = Ui.Text("回收站是空的", 14, "MutedBrush");
             empty.Margin = new Thickness(6, 12, 6, 10);
             pending.Children.Add(empty);
+        }
+        else if (recent.Length < trash.Length)
+        {
+            var hint = Ui.Text("仅显示最近 " + TrashRowLimit + " 条，共 " + trash.Length + " 条。", 11, "MutedBrush");
+            hint.Margin = new Thickness(6, 2, 6, 6);
+            pending.Children.Add(hint);
         }
     }
 
@@ -504,12 +525,20 @@ internal sealed partial class NoteView
 
     private string TaskSummary(TodoItem item)
     {
+        var steps = item.Details.Steps;
+        var reminder = item.Details.Reminder;
+        var tags = item.Details.Tags;
+        // 普通任务没有这些字段时直接返回，避免每次渲染都分配一个空列表。
+        if (steps is not { Length: > 0 } && reminder is null &&
+            item.Details.Repeat == TaskRepeat.None && item.Details.Memo is null &&
+            tags is not { Length: > 0 })
+            return "";
         var parts = new List<string>();
-        if (item.Details.Steps is { Length: > 0 } steps) parts.Add($"{steps.Count(step => step.Done)}/{steps.Length} 步");
-        if (item.Details.Reminder is { } reminder) parts.Add("提醒 " + reminder.ToString("MM/dd HH:mm", CultureInfo.InvariantCulture));
+        if (steps is { Length: > 0 }) parts.Add($"{steps.Count(step => step.Done)}/{steps.Length} 步");
+        if (reminder is { } at) parts.Add("提醒 " + at.ToString("MM/dd HH:mm", CultureInfo.InvariantCulture));
         if (item.Details.Repeat != TaskRepeat.None) parts.Add("重复");
         if (item.Details.Memo is not null) parts.Add("备注");
-        if (item.Details.Tags is { Length: > 0 } tags) parts.AddRange(tags.Select(tag => "#" + tag));
+        if (tags is { Length: > 0 }) parts.AddRange(tags.Select(tag => "#" + tag));
         return string.Join(" · ", parts);
     }
 

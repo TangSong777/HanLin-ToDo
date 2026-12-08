@@ -5,6 +5,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -17,6 +19,7 @@ namespace HanLin.ToDo;
 internal sealed partial class NoteView
 {
     private const int AttachmentLimit = 50;
+    private readonly SemaphoreSlim attachmentImportGate = new(1, 1);
     private Border? attachmentHover;
     private DispatcherOperation? attachmentLeave;
     public Func<TodoFile, string, string?>? AttachmentRenameRequested { get; set; }
@@ -371,44 +374,98 @@ internal sealed partial class NoteView
         attachmentLeave = null;
     }
 
-    private void AddAttachmentPaths(TodoItem item, IEnumerable<string> paths)
+    // 复制可能很慢（大文件、机械硬盘、杀毒软件），放到线程池，避免拖住界面和托盘动画。
+    // async void：任何未捕获异常都会终止进程，所以整段兜底捕获。
+    private async void AddAttachmentPaths(TodoItem item, IEnumerable<string> paths)
     {
-        var existing = item.Details.Files ?? [];
-        var added = new List<TodoFile>();
-        int skipped = 0;
-        foreach (string path in paths.Take(AttachmentLimit))
+        try
         {
-            if (!File.Exists(path))
+            TodoFile[] existing = item.Details.Files ?? [];
+            string[] candidates = paths.Where(File.Exists).ToArray();
+            string[] wanted = candidates.Take(AttachmentLimit).ToArray();
+            int overflow = Math.Max(0, candidates.Length - wanted.Length);
+            if (wanted.Length == 0)
             {
-                skipped++;
-                continue;
+                ShowNotice("没有可添加的文件。");
+                return;
             }
-            try
+            ShowNotice(wanted.Length == 1 ? "正在添加附件…" : "正在添加 " + wanted.Length + " 个附件…");
+            var (added, duplicates, tooLarge, failed) = await Task.Run(() => ImportMany(wanted, existing));
+            if (added.Count == 0)
             {
-                var file = AttachmentStore.Import(Workspace, path);
-                bool duplicate = existing.Concat(added).Any(old =>
-                    string.Equals(old.RelativePath, file.RelativePath, StringComparison.OrdinalIgnoreCase));
-                if (duplicate)
+                ShowNotice(tooLarge > 0 ? "文件超过 200 MB，未添加。"
+                    : duplicates > 0 ? "这些附件已经在任务里了。"
+                    : failed > 0 ? "附件无法读取，未添加。" : "没有可添加的文件。");
+                return;
+            }
+            if (DetailsRequested is null)
+                return;
+            // 导入期间用户可能又加了附件：按当前记录合并，不能拿开始时的旧列表覆盖。
+            string? error = DetailsRequested(item, details =>
+            {
+                var current = details.Files ?? [];
+                var known = current.Select(file => file.RelativePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var fresh = added.Where(file => known.Add(file.RelativePath)).ToArray();
+                return fresh.Length == 0 ? details : details with { Files = [.. current, .. fresh] };
+            });
+            if (error is not null)
+                return;
+            string message = "已添加 " + added.Count + " 个附件";
+            if (tooLarge > 0)
+                message += "，" + tooLarge + " 个超过 200 MB 未添加";
+            if (failed > 0)
+                message += "，" + failed + " 个无法读取";
+            if (duplicates > 0)
+                message += "，" + duplicates + " 个已经在任务里";
+            if (overflow > 0)
+                message += "，一次最多添加 " + AttachmentLimit + " 个";
+            ShowNotice(message);
+        }
+        catch (Exception)
+        {
+            ShowNotice("添加附件失败，请检查文件是否可读。");
+        }
+    }
+
+    private (List<TodoFile> Added, int Duplicates, int TooLarge, int Failed) ImportMany(string[] paths, TodoFile[] existing)
+    {
+        attachmentImportGate.Wait();
+        try
+        {
+            var added = new List<TodoFile>();
+            var known = existing.Select(file => file.RelativePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            int duplicates = 0;
+            int tooLarge = 0;
+            int failed = 0;
+            // 整批只读一次任务文件，去重仍以原始导入路径为准。
+            var snapshot = TaskLocation.FileIn(Workspace).Read();
+            foreach (string path in paths)
+            {
+                try
                 {
-                    skipped++;
-                    continue;
+                    var file = AttachmentStore.Import(Workspace, path, snapshot);
+                    if (!known.Add(file.RelativePath))
+                    {
+                        duplicates++;
+                        continue;
+                    }
+                    added.Add(file);
                 }
-                added.Add(file);
+                catch (AttachmentTooLargeException)
+                {
+                    tooLarge++;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
+                {
+                    failed++;
+                }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
-            {
-                skipped++;
-            }
+            return (added, duplicates, tooLarge, failed);
         }
-        if (added.Count == 0)
+        finally
         {
-            ShowNotice(skipped > 0 ? "这些附件已经在任务里了。" : "没有可添加的文件。");
-            return;
+            attachmentImportGate.Release();
         }
-        var merged = existing.Concat(added).ToArray();
-        if (DetailsRequested is null || DetailsRequested(item, details => details with { Files = merged }) is not null)
-            return;
-        ShowNotice("已添加 " + added.Count + " 个附件");
     }
 }
 

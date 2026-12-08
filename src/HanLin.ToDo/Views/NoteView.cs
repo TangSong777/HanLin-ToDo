@@ -17,6 +17,8 @@ namespace HanLin.ToDo;
 internal sealed partial class NoteView : Border
 {
     public const int ShadowMargin = 9;
+    private const int CompletedRowLimit = 200;
+    private const int TrashRowLimit = 200;
     private readonly Border card;
     private readonly Border shadow;
     private readonly Border titleBand;
@@ -43,6 +45,7 @@ internal sealed partial class NoteView : Border
     private bool loadedTasks;
     private bool deferredRowRefresh;
     private readonly HashSet<string> enteringRows = [];
+    private readonly List<TodoItem> rowOrder = [];
     // 列表刷新会重建全部行，样式查一次就够；主题换了（Ui.ThemeVersion 变）再取。
     private (int Version, Style Check, Style Row)? rowStyles;
 
@@ -79,6 +82,8 @@ internal sealed partial class NoteView : Border
         RenderOptions.SetClearTypeHint(card, ClearTypeHint.Enabled);
         surface.Children.Add(card);
         Child = surface;
+        // 点击空白处时释放键盘焦点，避免焦点描线停留在按钮上。
+        PreviewMouseDown += (_, e) => FocusCues.ReleaseFocusOnBlank(this, e.OriginalSource);
         layout = new Grid();
         layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -329,6 +334,9 @@ internal sealed partial class NoteView : Border
         }
         var prior = snapshot;
         snapshot = next;
+        // 同一个快照（例如已完成任务再次勾选）没有必要整表重建。
+        if (loadedTasks && ReferenceEquals(prior, next) && !deferredRowRefresh)
+            return;
         if (prior.Items.Count > 0 && SearchQuery.Length == 0)
         {
             // Only tasks that really arrived are animated in; a fresh window or filtered list stays calm.
@@ -411,6 +419,7 @@ internal sealed partial class NoteView : Border
         SetAttachmentHover(null);
         Ui.DismissToolTip(taskScroll);
         taskRows.Clear();
+        rowOrder.Clear();
         pending.Children.Clear();
         completed.Children.Clear();
         RefreshTaskNavigation();
@@ -446,8 +455,18 @@ internal sealed partial class NoteView : Border
         AutomationProperties.SetName(completedButton, (settings.ShowCompleted ? "折叠" : "展开") + "已完成 " + finished.Length);
         if (showFinished)
         {
-            foreach (var item in finished)
+            // 展开“已完成”时只铺最近 200 条，避免几千条归档任务拖慢每次刷新。
+            var recent = query.Length > 0 || view == TodoViews.Completed || finished.Length <= CompletedRowLimit
+                ? finished
+                : finished[^CompletedRowLimit..];
+            foreach (var item in recent)
                 completed.Children.Add(MakeRow(item));
+            if (recent.Length < finished.Length)
+            {
+                var hint = Ui.Text("仅显示最近 " + CompletedRowLimit + " 条已完成，共 " + finished.Length + " 条。", 11, "MutedBrush");
+                hint.Margin = new Thickness(6, 2, 6, 6);
+                completed.Children.Add(hint);
+            }
         }
         if (focusedIndex >= 0)
             RestoreTaskCheckFocus(oldRows[focusedIndex].Key, focusedIndex);
@@ -480,6 +499,19 @@ internal sealed partial class NoteView : Border
         AutomationProperties.SetName(check, (selecting ? "选择 " : item.Done ? "取消完成 " : "完成 ") + item.Title);
         check.Checked += (_, _) => SetRowSelectionOrDone(item, true);
         check.Unchecked += (_, _) => SetRowSelectionOrDone(item, false);
+        check.PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key is Key.Up or Key.Down)
+            {
+                args.Handled = true;
+                MoveRowFocus(item, args.Key == Key.Up ? -1 : 1);
+            }
+            else if (args.Key == Key.Delete && !selecting)
+            {
+                args.Handled = true;
+                DeleteRequested?.Invoke(item);
+            }
+        };
         Grid.SetColumn(check, 1);
         grid.Children.Add(check);
 
@@ -533,7 +565,7 @@ internal sealed partial class NoteView : Border
         };
         var body = new StackPanel();
         body.Children.Add(grid);
-        if (!selecting)
+        if (!selecting && HasInlineDetails(item))
             AddInlineDetails(item, heading, actions, body);
         Grid.SetColumn(actions, 3);
         grid.Children.Add(actions);
@@ -561,6 +593,7 @@ internal sealed partial class NoteView : Border
         }
         EnableAttachmentDrop(row, item, attachmentTarget);
         taskRows.Add(item, new TaskRow(row, handle, feedback, check));
+        rowOrder.Add(item);
         if (SearchQuery.Length == 0 && item.Details.Id is { } id && enteringRows.Remove(id))
         {
             row.Opacity = 0;
@@ -569,10 +602,30 @@ internal sealed partial class NoteView : Border
         return row;
     }
 
+    // 复选框上的上下键在行之间移动，Delete 把当前任务移到回收站。
+    private void MoveRowFocus(TodoItem item, int delta)
+    {
+        int index = rowOrder.IndexOf(item);
+        if (index < 0)
+            return;
+        int next = index + delta;
+        if (next < 0 || next >= rowOrder.Count)
+            return;
+        if (taskRows.TryGetValue(rowOrder[next], out var row))
+            row.Check.Focus();
+    }
+
     private sealed class DetailHeading(TodoItem item) : Border
     {
         public string Key { get; } = item.Details.Id ?? item.Offset.ToString(CultureInfo.InvariantCulture) + ":" + item.Line;
     }
+
+    // 没有补充信息、附件或链接的任务不生成折叠面板，列表里绝大多数普通任务因此少建一整棵视觉树。
+    private static bool HasInlineDetails(TodoItem item) =>
+        item.Details.Info?.Any(entry => entry is not null &&
+            !string.IsNullOrWhiteSpace(entry.Name) && !string.IsNullOrWhiteSpace(entry.Value)) == true
+        || item.Details.Files is { Length: > 0 }
+        || item.Details.Attachments?.Any(link => !string.IsNullOrWhiteSpace(link)) == true;
 
     private void AddInlineDetails(TodoItem item, DetailHeading heading, StackPanel actions, StackPanel body)
     {

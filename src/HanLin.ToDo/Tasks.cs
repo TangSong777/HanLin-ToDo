@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -46,7 +47,7 @@ internal sealed record TodoStep(string Title, bool Done);
 internal sealed record TodoInfo(string Name, string Value);
 // Older Markdown files store list definitions and their notes in the workspace comment.
 internal sealed record TodoList(string Id, string Name, string? Group = null, string? Memo = null);
-internal sealed record DeletedTodo(string Id, string Title, string Line, string? BatchId = null);
+internal sealed record DeletedTodo(string Id, string Title, string Line, string? BatchId = null, DateTime? DeletedAt = null);
 
 internal sealed record TodoDetails
 {
@@ -124,10 +125,18 @@ internal static class TodoViews
 
     public static bool Matches(TodoItem item, string query)
     {
-        string normalized = query.TrimStart('#');
-        if (normalized.Length == 0)
+        string trimmed = query.Trim();
+        if (trimmed.Length == 0)
             return true;
-        bool Has(string? text) => text?.Contains(normalized, StringComparison.CurrentCultureIgnoreCase) == true;
+        // “#标签”只匹配标签本身，不再顺带命中标题里的同名字样。
+        if (trimmed[0] == '#')
+        {
+            string tag = trimmed[1..].Trim();
+            return tag.Length == 0 ||
+                item.Details.Tags?.Any(value => string.Equals(value.Trim('#'), tag,
+                    StringComparison.CurrentCultureIgnoreCase)) == true;
+        }
+        bool Has(string? text) => text?.Contains(trimmed, StringComparison.CurrentCultureIgnoreCase) == true;
         return Has(item.Title) || Has(item.Details.Memo) || item.Details.Tags?.Any(Has) == true
             || item.Details.Info?.Any(info => Has(info?.Name) || Has(info?.Value)) == true
             || item.Details.Steps?.Any(step => Has(step.Title)) == true || item.Details.Attachments?.Any(Has) == true
@@ -328,8 +337,9 @@ internal sealed partial class TaskFile(string path)
         string text = snapshot.Text;
         foreach (var item in items)
             text = RemoveLine(text, item.Offset, item.Line.Length);
+        DateTime deletedAt = DateTime.Now;
         var removed = items.Reverse().Select(item => new DeletedTodo(batch ? NewId() : deletionId,
-            item.Title, item.Line, batch ? deletionId : null));
+            item.Title, item.Line, batch ? deletionId : null, deletedAt));
         var catalog = snapshot.Catalog with
         {
             Deleted = [..removed, ..snapshot.Catalog.Deleted]
@@ -363,6 +373,18 @@ internal sealed partial class TaskFile(string path)
         return Write(snapshot.Text, PutCatalog(text, catalog));
     }
 
+    // 回收站只保留最近一年；批次条目逐条按自己的删除时间退出。
+    public TodoSnapshot CleanTrash(DateTime cutoff)
+    {
+        var snapshot = Read();
+        var kept = snapshot.Catalog.Deleted
+            .Where(entry => entry.DeletedAt is not { } at || at >= cutoff)
+            .ToArray();
+        if (kept.Length == snapshot.Catalog.Deleted.Length)
+            return snapshot;
+        return Write(snapshot.Text, PutCatalog(snapshot.Text, snapshot.Catalog with { Deleted = kept }));
+    }
+
     public (TodoSnapshot Snapshot, IReadOnlyList<string> Titles) ClaimReminders(DateTime now)
     {
         var snapshot = Read();
@@ -378,9 +400,15 @@ internal sealed partial class TaskFile(string path)
     public static bool IsReminderDue(TodoItem item, DateTime now) =>
         item.PendingReminder is { } reminder && reminder <= now;
 
+    private static readonly ConditionalWeakTable<TodoSnapshot, TodoFile[]> AttachmentLinkCache = new();
+
     public static IEnumerable<TodoFile> AttachmentLinks(TodoSnapshot snapshot) =>
+        AttachmentLinkCache.GetValue(snapshot, static value => ComputeAttachmentLinks(value));
+
+    private static TodoFile[] ComputeAttachmentLinks(TodoSnapshot snapshot) =>
         snapshot.Items.Concat(snapshot.Catalog.Deleted.Select(entry => ParseItem(MarkdownTask().Match(entry.Line))).OfType<TodoItem>())
-            .SelectMany(item => item.Details.Files ?? []);
+            .SelectMany(item => item.Details.Files ?? [])
+            .ToArray();
 
     public static bool ReferencesAttachment(TodoSnapshot snapshot, string workspace, string path) =>
         AttachmentLinks(snapshot).Any(file => AttachmentStore.IsSameCopy(workspace, file, path));
