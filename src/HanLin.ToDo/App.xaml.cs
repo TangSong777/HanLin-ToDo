@@ -109,7 +109,6 @@ public partial class App : Application
             Ui.SetTheme(preferences.Theme);
             note = new NoteView();
             note.Apply(preferences);
-            note.NewRequested += ShowCapture;
             note.SettingsRequested += () =>
             {
                 if (PresentationSource.FromVisual(note) is HwndSource source)
