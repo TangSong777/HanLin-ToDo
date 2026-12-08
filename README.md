@@ -10,7 +10,7 @@ HanLin-ToDo 是嵌在 Windows 桌面上的 Markdown 待办清单。便签常驻�
 
 | | |
 | --- | --- |
-| 版本 | `1.4.0` |
+| 版本 | `1.4.1` |
 | 运行环境 | Windows 10 / 11 x64，.NET 10 自包含单文件 |
 | 发布产物 | `HanLin-ToDo-Setup-<版本>.exe`（安装包）、`HanLin-ToDo.exe`（便携单文件） |
 | 许可证 | 未声明（仓库暂无 LICENSE 文件）
