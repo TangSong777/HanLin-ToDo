@@ -31,7 +31,7 @@ HanLin-ToDo 是嵌在 Windows 桌面上的 Markdown 待办清单，核心诉求�
 | 维度 | 状态 |
 | --- | --- |
 | 代码 | Windows 桌面版使用 WPF 与 .NET 10，便签支持连续录入、筛选、双击标题展开任务详情 |
-| 版本 | 1.3.0，tag v1.3.0 |
+| 版本 | 1.4.0，tag v1.4.0 |
 | 仓库 | 公开：https://github.com/TangSong777/HanLin-ToDo |
 | 默认分支 | main |
 | 分支 | main（稳定发布）、snapshot（日常开发） |
