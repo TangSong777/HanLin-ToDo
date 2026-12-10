@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
@@ -11,20 +13,32 @@ using Rectangle = System.Drawing.Rectangle;
 
 namespace HanLin.ToDo;
 
-internal sealed class DesktopSurface : IDisposable
+internal sealed partial class DesktopSurface : IDisposable
 {
-    private readonly NoteView view;
-    private readonly Action<NotePreferences> savePlacement;
+    private static readonly Dictionary<IntPtr, DesktopSurface> visibleSurfaces = new();
+    private readonly DesktopNoteView view;
+    private readonly DesktopResizeViewport viewport;
+    private readonly Func<IReadOnlyList<PlacementUpdate>, bool> savePlacements;
+    private string caption;
     private readonly DispatcherTimer dragTimer;
     private NotePreferences preferences;
     private HwndSource? source;
     private Point? position;
     private Point dragStart;
     private Point lastDragCursor;
+    private DispatcherOperation? pendingDragUpdate;
+    private Point? pendingDragPosition;
     private Native.Rect originalBounds;
     private Native.Rect moveBounds;
     private Forms.Screen? moveScreen;
     private Rectangle moveWorkArea;
+    private readonly List<DesktopSnap.Target> snapTargets = new();
+    private readonly List<(IntPtr Handle, Rectangle Card, ResizeEdge Edges)> movingGuidePanes = new();
+    private readonly List<DesktopDock.SizeGuide> dockSizeGuides = new();
+    private readonly Dictionary<IntPtr, (DesktopSnap.SizeMatch Width, DesktopSnap.SizeMatch Height)> sizeHints = new();
+    private DesktopSnap.Guide? horizontalGuide;
+    private DesktopSnap.Guide? verticalGuide;
+    private IntPtr registeredHandle;
     private ResizeEdge resizeEdges;
     private bool topMost;
     private int pendingZOrder;
@@ -32,11 +46,18 @@ internal sealed class DesktopSurface : IDisposable
     private bool movedPastThreshold;
     private bool disposed;
 
-    public DesktopSurface(NoteView view, NotePreferences preferences, Action<NotePreferences> savePlacement)
+    public event Action? CloseRequested;
+
+    public DesktopSurface(DesktopNoteView view, NotePreferences preferences, Func<IReadOnlyList<PlacementUpdate>, bool> savePlacements,
+        Guid? textNoteId = null,
+        string caption = "HanLin-ToDo Desktop")
     {
         this.view = view;
+        viewport = new DesktopResizeViewport { Child = view };
         this.preferences = preferences;
-        this.savePlacement = savePlacement;
+        this.savePlacements = savePlacements;
+        TextNoteId = textNoteId;
+        this.caption = caption;
         Apply(preferences);
 
         dragTimer = new DispatcherTimer(DispatcherPriority.Input, view.Dispatcher)
@@ -45,37 +66,60 @@ internal sealed class DesktopSurface : IDisposable
         };
         dragTimer.Tick += (_, _) =>
         {
-            if (view.IsMouseCaptured)
-                MoveFromCursor();
+            if (IsSweeping)
+            {
+                if (!view.IsMouseCaptured || !Native.PrimaryButtonDown() || !Native.DockModifierDown())
+                    FinishPointerGesture();
+                else
+                    SampleDockSelection();
+                return;
+            }
+            if (dragging && Native.EscapeDown())
+            {
+                EndDrag(cancel: true);
+                return;
+            }
+            if (!dragging)
+                return;
             if (!view.IsMouseCaptured || !Native.PrimaryButtonDown())
-                EndDrag();
+                FinishPointerGesture();
+            else
+                QueueDragUpdate();
         };
         view.LostMouseCapture += (_, _) =>
         {
             if (!view.IsMouseCaptured)
-                EndDrag();
+                FinishPointerGesture();
         };
+        view.AddHandler(Mouse.PreviewMouseDownEvent, new MouseButtonEventHandler(DismissOtherDockSelection), handledEventsToo: true);
         view.PreviewMouseLeftButtonDown += BeginDrag;
-        view.PreviewMouseMove += (_, _) =>
+        view.PreviewMouseMove += (_, args) =>
         {
-            if (dragging && resizeEdges == ResizeEdge.None && view.IsMouseCaptured)
-                MoveFromCursor();
+            if (IsSweeping)
+                SampleDockSelection(Native.MouseMessagePosition(args.Timestamp));
+            else if (dragging && Native.PrimaryButtonDown())
+                QueueDragUpdate();
         };
-        view.PreviewMouseLeftButtonUp += (_, _) =>
+        view.PreviewMouseLeftButtonUp += (_, args) =>
         {
-            if (!dragging)
-                return;
-            MoveFromCursor();
-            EndDrag();
+            if (IsSweeping || dragging)
+                args.Handled = true;
+            FinishPointerGesture(Native.MouseMessagePosition(args.Timestamp));
         };
+        view.QueryCursor += SetWindowCursor;
+        view.PreviewKeyDown += HandleWindowKey;
+        view.PreviewKeyUp += (_, args) => UpdateCursorForShift(args);
     }
 
     public void Apply(NotePreferences next)
     {
+        bool dockChanged = next.Locked != preferences.Locked || next.Theme != preferences.Theme;
         preferences = next;
         position = next.Left is int left && next.Top is int top ? new Point(left, top) : null;
-        if (!dragging)
+        if (!dragging && !committingPlacement && !IsLinkedDragMember)
             PositionWindow(position);
+        if (dockChanged && registeredHandle != IntPtr.Zero)
+            QueueDockRefresh();
         if (next.Pinned != topMost)
         {
             topMost = next.Pinned;
@@ -107,7 +151,7 @@ internal sealed class DesktopSurface : IDisposable
         if (disposed)
             return;
         if (!visible)
-            EndDrag();
+            FinishBeforeHiding();
 
         if (visible)
         {
@@ -122,49 +166,116 @@ internal sealed class DesktopSurface : IDisposable
         }
 
         if (source is { IsDisposed: false } host && Native.IsWindowVisible(host.Handle) != visible)
+        {
+            if (visible)
+                PositionWindow(position);
             Native.SetWindowPos(host.Handle, Native.BottomWindow, 0, 0, 0, 0,
                 Native.NoMove | Native.NoSize | Native.NoActivate
                 | (visible ? Native.ShowWindow : Native.HideWindow | Native.NoZOrder));
-        if (visible && topMost)
-            ApplyTopMost();
+        }
+        if (visible && source is { IsDisposed: false } surface && Native.IsWindowVisible(surface.Handle))
+        {
+            bool newlyVisible = registeredHandle != surface.Handle;
+            registeredHandle = surface.Handle;
+            visibleSurfaces[registeredHandle] = this;
+            QueueDockRefresh(alignSeams: newlyVisible);
+            if (topMost)
+                ApplyTopMost();
+        }
+        else
+        {
+            if (viewportSlot is not null && source is { IsDisposed: false } hidden &&
+                !Native.IsWindowVisible(hidden.Handle) && Native.GetWindowRect(hidden.Handle, out var bounds))
+                PlaceDisplayedWindow(hidden.Handle, bounds, DisplayedBounds(bounds), compact: true);
+            UnregisterSnapTarget();
+        }
     }
 
-    public void EndDrag()
+    public void Activate()
+    {
+        if (source is { IsDisposed: false } host)
+        {
+            if (topMost)
+                ApplyTopMost();
+            Native.SetForegroundWindow(host.Handle);
+        }
+    }
+
+    public void SetCaption(string text)
+    {
+        caption = text;
+        if (source is { IsDisposed: false } host)
+            Native.SetWindowText(host.Handle, caption);
+    }
+
+    public void Reposition()
+    {
+        if (!dragging && !IsLinkedDragMember)
+        {
+            PositionWindow(position);
+            if (registeredHandle != IntPtr.Zero)
+                QueueDockRefresh(alignSeams: true);
+        }
+    }
+
+    private void UpdateCursorForShift(KeyEventArgs args)
+    {
+        if (!dragging && !args.IsRepeat && args.Key is Key.LeftShift or Key.RightShift)
+            Mouse.UpdateCursor();
+    }
+
+    public void EndDrag(bool cancel = false)
     {
         if (!dragging)
+        {
+            if (activeWindowDrag is { } owner && owner != this && IsLinkedDragMember)
+                owner.EndDrag(cancel);
             return;
+        }
         dragging = false;
+        pendingDragUpdate?.Abort();
+        pendingDragUpdate = null;
+        pendingDragPosition = null;
         dragTimer.Stop();
-        bool resized = resizeEdges != ResizeEdge.None;
+        ResetSnapGuides();
+        dragMoves.Clear();
+        // Keep the composed viewport in place. Saving uses the slot's bounds, and
+        // cancellation restores that same slot through the placement history path.
+        resizeViewports = null;
+        if (!cancel && movedPastThreshold)
+        {
+            // Include the final one-pixel correction in the same placement and undo step.
+            var moved = placementAtDragStart.Where(before => before.Surface.TryReadPlacement(out var after) &&
+                !before.Matches(after)).Select(before => before.Surface.registeredHandle).ToHashSet();
+            if (moved.Count != 0)
+                AlignDockSeams(moved.Contains);
+        }
         resizeEdges = ResizeEdge.None;
+        dockResize = null;
+        movingDock = null;
+        dockDragPreview = false;
+        activeWindowDrag = null;
         if (view.IsMouseCaptured)
             view.ReleaseMouseCapture();
 
-        if (source is not { IsDisposed: false } || !Native.GetWindowRect(source.Handle, out var window))
-            return;
-        if (window.Left == originalBounds.Left && window.Top == originalBounds.Top &&
-            window.Width == originalBounds.Width && window.Height == originalBounds.Height)
-            return;
-
-        NoteTheme theme = preferences.Theme;
-        if (resized)
+        FinishPlacementDrag(cancel);
+        if (movedPastThreshold || dockAlignmentQueued)
         {
-            double scale = WindowScale(source.Handle);
-            theme = (theme with
-            {
-                Width = ToCardUnits(window.Width, scale),
-                Height = ToCardUnits(window.Height, scale)
-            }).Normalize();
+            QueueDockRefresh();
+            FlushDockRefresh();
         }
-        savePlacement(preferences with { Left = window.Left, Top = window.Top, Theme = theme });
     }
+
+    private static bool EqualBounds(Native.Rect a, Native.Rect b) =>
+        a.Left == b.Left && a.Top == b.Top && a.Right == b.Right && a.Bottom == b.Bottom;
 
     private void BuildHost(IntPtr owner)
     {
         // Explorer owns the note, so Windows keeps it above the desktop as a single group.
         // WS_OVERLAPPED preserves a top-level input HWND without exposing the owner via GetParent.
-        var parameters = new HwndSourceParameters("HanLin-ToDo Desktop",
-            NoteTheme.DefaultWidth + 2 * NoteView.ShadowMargin, NoteTheme.DefaultHeight + 2 * NoteView.ShadowMargin)
+        var parameters = new HwndSourceParameters(caption,
+            NoteTheme.DefaultWidth + 2 * DesktopNoteView.ShadowMargin,
+            NoteTheme.DefaultHeight + 2 * DesktopNoteView.ShadowMargin)
         {
             ParentWindow = owner,
             WindowStyle = Native.Overlapped,
@@ -180,14 +291,20 @@ internal sealed class DesktopSurface : IDisposable
         }
         source.DpiChanged += (_, _) => view.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
-            if (!dragging)
+            if (!dragging && !IsLinkedDragMember)
                 PositionWindow(position);
-            else if (resizeEdges == ResizeEdge.None && source is { IsDisposed: false } host &&
+            else if (source is { IsDisposed: false } host &&
                 Native.GetWindowRect(host.Handle, out var bounds))
-                moveBounds = bounds;
+            {
+                var displayed = DisplayedBounds(bounds);
+                SetViewportBounds(displayed, bounds, WindowScale(host.Handle));
+                if (resizeEdges == ResizeEdge.None)
+                    moveBounds = displayed;
+            }
+            if (registeredHandle != IntPtr.Zero)
+                QueueDockRefresh();
         }));
-        source.RootVisual = view;
-        PositionWindow(position);
+        source.RootVisual = viewport;
         // Explorer 重建桌面会新建宿主窗口，置顶状态要重新应用。
         ApplyTopMost();
     }
@@ -202,36 +319,62 @@ internal sealed class DesktopSurface : IDisposable
         IntPtr window = source.Handle;
         NoteTheme theme = preferences.Theme;
         double scale = WindowScale(window);
-        PlaceWindow(window, rect, BoundsInWorkArea(theme, target, area, scale));
+        var displayed = DisplayedBounds(rect);
+        bool crossing = viewportSlot is not null && screen is not null &&
+            Forms.Screen.FromRectangle(Rectangle.FromLTRB(displayed.Left, displayed.Top, displayed.Right, displayed.Bottom))
+                .DeviceName != screen.DeviceName;
+        bool hidden = !Native.IsWindowVisible(window);
+        var content = BoundsInWorkArea(theme, target, area, scale, preferences.Pixels);
+        PlaceDisplayedWindow(window, rect, content, compact: crossing,
+            reservedHost: hidden ? ReserveLayerSpace(content, area, scale) : null);
 
         // Crossing to another display can change the HWND DPI during the first move.
         double newScale = WindowScale(window);
         if (newScale != scale && Native.GetWindowRect(window, out var moved))
-            PlaceWindow(window, moved, BoundsInWorkArea(theme, target, area, newScale));
+        {
+            content = BoundsInWorkArea(theme, target, area, newScale, preferences.Pixels);
+            PlaceDisplayedWindow(window, moved, content, compact: true,
+                reservedHost: hidden ? ReserveLayerSpace(content, area, newScale) : null);
+        }
     }
 
-    private static Native.Rect BoundsInWorkArea(NoteTheme theme, Point? target, Rectangle area, double scale)
+    private static Native.Rect BoundsInWorkArea(NoteTheme theme, Point? target, Rectangle area, double scale,
+        NotePixels? pixels)
     {
-        int width = Math.Min(ToPixels(theme.Width, scale), area.Width);
-        int height = Math.Min(ToPixels(theme.Height, scale), area.Height);
+        int width = ToPixels(theme.Width, scale);
+        int height = ToPixels(theme.Height, scale);
+        if (pixels is not null && pixels.Dpi == (int)Math.Round(scale * 96))
+        {
+            if (pixels.Width > 0 && ToCardUnits(pixels.Width, scale) == theme.Width)
+                width = pixels.Width;
+            if (pixels.Height > 0 && ToCardUnits(pixels.Height, scale) == theme.Height)
+                height = pixels.Height;
+        }
+        width = Math.Min(width, area.Width);
+        height = Math.Min(height, area.Height);
         var point = target ?? new Point(area.Right - width - 18, area.Top + 20);
         int x = Math.Clamp(point.X, area.Left, Math.Max(area.Left, area.Right - width));
         int y = Math.Clamp(point.Y, area.Top, Math.Max(area.Top, area.Bottom - height));
         return new Native.Rect(x, y, x + width, y + height);
     }
 
-    private static void PlaceWindow(IntPtr window, Native.Rect current, Native.Rect target)
-    {
-        bool samePosition = target.Left == current.Left && target.Top == current.Top;
-        bool sameSize = current.Width == target.Width && current.Height == target.Height;
-        if (samePosition && sameSize)
-            return;
-        Native.SetWindowPos(window, IntPtr.Zero, target.Left, target.Top, target.Width, target.Height,
-            Native.NoActivate | Native.NoZOrder | (samePosition ? Native.NoMove : 0U) | (sameSize ? Native.NoSize : 0U));
-    }
+    private static bool PlaceWindow(IntPtr window, Native.Rect current, Native.Rect target) =>
+        EqualBounds(current, target) || Native.SetWindowPos(window, IntPtr.Zero, target.Left, target.Top, target.Width, target.Height,
+            PlacementFlags(current, target));
+
+    private static uint PlacementFlags(Native.Rect current, Native.Rect target) =>
+        Native.NoActivate | Native.NoZOrder |
+        (target.Left == current.Left && target.Top == current.Top ? Native.NoMove : 0U) |
+        (current.Width == target.Width && current.Height == target.Height ? Native.NoSize : 0U);
 
     private IntPtr NoteMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (message == Native.CloseMessage && CloseRequested is { } close)
+        {
+            view.Dispatcher.BeginInvoke(close);
+            handled = true;
+            return IntPtr.Zero;
+        }
         if (message == Native.NcCalcSize)
         {
             // The WPF card supplies its own title bar and resize handles.
@@ -266,6 +409,16 @@ internal sealed class DesktopSurface : IDisposable
                 Marshal.StructureToPtr(change, lParam, false);
             }
         }
+        if (message == Native.WindowPosChanged && registeredHandle != IntPtr.Zero)
+        {
+            var changed = Marshal.PtrToStructure<Native.WindowPos>(lParam);
+            bool movedOrResized = (changed.Flags & (Native.NoMove | Native.NoSize)) != (Native.NoMove | Native.NoSize);
+            bool translating = (changed.Flags & Native.NoSize) != 0 &&
+                activeWindowDrag is { movedPastThreshold: true, resizeEdges: ResizeEdge.None } drag &&
+                (drag == this || IsLinkedDragMember);
+            if (movedOrResized && !translating)
+                QueueDockRefresh();
+        }
         if (message == Native.MouseActivate)
         {
             handled = true;
@@ -281,40 +434,101 @@ internal sealed class DesktopSurface : IDisposable
 
     private void BeginDrag(object sender, MouseButtonEventArgs args)
     {
-        var hit = args.GetPosition(view);
-        if (dragging || source is null || source.IsDisposed
-            || !view.TryGetWindowDrag(args.OriginalSource, hit, out var edges)
-            || !Native.GetCursorPos(out var cursor) || !Native.GetWindowRect(source.Handle, out var window))
+        if (activeWindowDrag is not null || sweepOwner is not null || source is not { IsDisposed: false } host
+            || !Native.GetCursorPos(out var cursor))
             return;
 
-        if (!view.CaptureMouse())
+        FlushDockRefresh();
+        if (!TryGetDisplayedBounds(out var window))
             return;
+        var screenPoint = Native.MouseMessagePosition(args.Timestamp) ?? new Point(cursor.X, cursor.Y);
+        var hit = view.PointFromScreen(new System.Windows.Point(screenPoint.X, screenPoint.Y));
+        var edges = view.ResizeEdgesAt(hit);
+        bool shiftHeld = Native.DockModifierDown();
+        if (shiftHeld && edges == ResizeEdge.None)
+        {
+            args.Handled = BeginDockSelection(screenPoint);
+            return;
+        }
+        if (preferences.Locked)
+        {
+            args.Handled = shiftHeld;
+            return;
+        }
+
+        DesktopDock.Resize? linked = ResizePlan(host.Handle, edges, resizeTogether: shiftHeld);
+        if (linked is not null)
+        {
+            edges = linked.Edges;
+            if (edges == ResizeEdge.None)
+            {
+                args.Handled = true;
+                return;
+            }
+        }
+        else if (!shiftHeld && !view.TryGetWindowDrag(args.OriginalSource, hit, out edges))
+        {
+            return;
+        }
+        var moving = edges == ResizeEdge.None && dockSelection.Contains(host.Handle) ? selectedDock : null;
+        if (moving?.Panes.Any(pane => pane.Locked) == true)
+        {
+            ShowPlacementNotice("请先解锁组合中的窗口。");
+            args.Handled = true;
+            return;
+        }
+
+        var placement = CaptureDragPlacement(linked?.Group ?? moving);
+        if (placement.Length == 0 || !view.CaptureMouse())
+            return;
+        placementAtDragStart = placement;
+        dockResize = linked;
+        movingDock = moving;
+        activeWindowDrag = this;
         resizeEdges = edges;
         originalBounds = moveBounds = window;
-        dragStart = lastDragCursor = new Point(cursor.X, cursor.Y);
+        dragStart = lastDragCursor = screenPoint;
         movedPastThreshold = false;
         dragging = true;
+        view.FocusChrome();
         if (edges == ResizeEdge.None)
         {
             moveScreen = Forms.Screen.FromPoint(dragStart);
             moveWorkArea = moveScreen.WorkingArea;
         }
-        else
-            dragTimer.Start();
+        dragTimer.Start();
         args.Handled = true;
     }
 
-    private void MoveFromCursor()
+    private void QueueDragUpdate()
     {
         if (!Native.GetCursorPos(out var cursor))
             return;
-
         var point = new Point(cursor.X, cursor.Y);
+        if (pendingDragUpdate is null && point == lastDragCursor)
+            return;
+        pendingDragPosition = point;
+        pendingDragUpdate ??= view.Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(ApplyDragUpdate));
+    }
+
+    private void ApplyDragUpdate()
+    {
+        pendingDragUpdate = null;
+        if (!dragging || !view.IsMouseCaptured || !Native.PrimaryButtonDown() || pendingDragPosition is not { } point)
+            return;
+        pendingDragPosition = null;
+        MoveFromPoint(point);
+        // Paint the joins for these bounds in the same frame as the resize.
+        FlushDockRefresh();
+    }
+
+    private void MoveFromPoint(Point point, bool finalPosition = false)
+    {
         if (point == lastDragCursor)
             return;
         lastDragCursor = point;
-        int dx = cursor.X - dragStart.X;
-        int dy = cursor.Y - dragStart.Y;
+        int dx = point.X - dragStart.X;
+        int dy = point.Y - dragStart.Y;
         if (!movedPastThreshold)
         {
             var dpi = VisualTreeHelper.GetDpi(view);
@@ -323,7 +537,11 @@ internal sealed class DesktopSurface : IDisposable
             if (!movedPastThreshold)
                 return;
         }
-        if (resizeEdges == ResizeEdge.None)
+        if (dockResize is { } linked)
+            ResizeDock(linked, dx, dy, finalPosition);
+        else if (movingDock is { } group)
+            MoveDock(group, dx, dy);
+        else if (resizeEdges == ResizeEdge.None)
             MoveWindow(new Point(originalBounds.Left + dx, originalBounds.Top + dy), point);
         else
             ResizeWindow(dx, dy);
@@ -341,9 +559,9 @@ internal sealed class DesktopSurface : IDisposable
                 moveScreen = next;
                 moveWorkArea = next.WorkingArea;
                 PositionWindow(target, next);
-                if (Native.GetWindowRect(host.Handle, out var placed))
-                    moveBounds = placed;
-                return;
+                if (!TryGetDisplayedBounds(out var placed))
+                    return;
+                moveBounds = placed;
             }
         }
 
@@ -352,10 +570,12 @@ internal sealed class DesktopSurface : IDisposable
         int height = moveBounds.Height;
         int x = Math.Clamp(target.X, moveWorkArea.Left, Math.Max(moveWorkArea.Left, moveWorkArea.Right - width));
         int y = Math.Clamp(target.Y, moveWorkArea.Top, Math.Max(moveWorkArea.Top, moveWorkArea.Bottom - height));
-        if ((x != moveBounds.Left || y != moveBounds.Top) &&
-            Native.SetWindowPos(host.Handle, IntPtr.Zero, x, y, 0, 0,
-                Native.NoActivate | Native.NoZOrder | Native.NoSize))
-            moveBounds = new Native.Rect(x, y, x + width, y + height);
+        var nextBounds = SnapBounds(host.Handle, new Native.Rect(x, y, x + width, y + height), moveWorkArea,
+            WindowScale(host.Handle));
+        if (!EqualBounds(nextBounds, moveBounds) && Native.GetWindowRect(host.Handle, out var frame) &&
+            PlaceDisplayedWindow(host.Handle, frame, nextBounds))
+            moveBounds = nextBounds;
+        UpdateDockDragPreview(!EqualBounds(moveBounds, originalBounds));
     }
 
     private void ResizeWindow(int dx, int dy)
@@ -369,16 +589,242 @@ internal sealed class DesktopSurface : IDisposable
         double scale = WindowScale(source.Handle);
         int minWidth = Math.Min(target.Width, ToPixels(preferences.Theme.MinimumWidth, scale));
         int minHeight = Math.Min(target.Height, ToPixels(preferences.Theme.MinimumHeight, scale));
+        int maxSize = ToPixels(NoteTheme.MaximumDimension, scale);
         if ((resizeEdges & ResizeEdge.Left) != 0)
-            target.Left = Math.Clamp(target.Left + dx, area.Left, Math.Max(area.Left, target.Right - minWidth));
+            target.Left = Math.Clamp(target.Left + dx, Math.Max(area.Left, target.Right - maxSize),
+                Math.Max(area.Left, target.Right - minWidth));
         if ((resizeEdges & ResizeEdge.Right) != 0)
-            target.Right = Math.Clamp(target.Right + dx, target.Left + minWidth, Math.Max(area.Right, target.Left + minWidth));
+            target.Right = Math.Clamp(target.Right + dx, target.Left + minWidth,
+                Math.Max(target.Left + minWidth, Math.Min(area.Right, target.Left + maxSize)));
         if ((resizeEdges & ResizeEdge.Top) != 0)
-            target.Top = Math.Clamp(target.Top + dy, area.Top, Math.Max(area.Top, target.Bottom - minHeight));
+            target.Top = Math.Clamp(target.Top + dy, Math.Max(area.Top, target.Bottom - maxSize),
+                Math.Max(area.Top, target.Bottom - minHeight));
         if ((resizeEdges & ResizeEdge.Bottom) != 0)
-            target.Bottom = Math.Clamp(target.Bottom + dy, target.Top + minHeight, Math.Max(area.Bottom, target.Top + minHeight));
-        PlaceWindow(source.Handle, current, target);
+            target.Bottom = Math.Clamp(target.Bottom + dy, target.Top + minHeight,
+                Math.Max(target.Top + minHeight, Math.Min(area.Bottom, target.Top + maxSize)));
+        target = SnapBounds(source.Handle, target, area, scale, minWidth, minHeight, maxSize);
+        if (PlaceDisplayedWindow(source.Handle, current, target))
+            UpdateDockDragPreview(!EqualBounds(target, originalBounds));
     }
+
+    private Native.Rect SnapBounds(IntPtr window, Native.Rect target, Rectangle area, double scale,
+        int minWidth = 0, int minHeight = 0, int maxSize = 0)
+    {
+        snapTargets.Clear();
+        foreach (var (handle, surface) in visibleSurfaces)
+        {
+            if (handle == window || movingDock?.Panes.Any(pane => pane.Handle == handle) == true ||
+                !Native.IsWindowVisible(handle) || !surface.TryGetDisplayedBounds(out var bounds))
+                continue;
+            var card = CardBounds(bounds, ShadowPixels(WindowScale(handle)));
+            if (card.Width > 0 && card.Height > 0)
+                snapTargets.Add(new DesktopSnap.Target(handle, card));
+        }
+        if (snapTargets.Count == 0)
+        {
+            ResetSnapGuides();
+            return target;
+        }
+
+        int shadow = ShadowPixels(scale);
+        var visibleCard = CardBounds(target, shadow);
+        var cardArea = Rectangle.Inflate(area, -shadow, -shadow);
+        int threshold = DesktopSnap.SnapDistance(scale);
+        var horizontal = DesktopSnap.Find(visibleCard, cardArea, resizeEdges, horizontal: true,
+            minWidth - 2 * shadow, maxSize - 2 * shadow, threshold, horizontalGuide, snapTargets);
+        var vertical = DesktopSnap.Find(visibleCard, cardArea, resizeEdges, horizontal: false,
+            minHeight - 2 * shadow, maxSize - 2 * shadow, threshold, verticalGuide, snapTargets);
+        int dx = horizontal?.Offset ?? 0;
+        int dy = vertical?.Offset ?? 0;
+        bool move = resizeEdges == ResizeEdge.None;
+        if (move || (resizeEdges & ResizeEdge.Left) != 0)
+            target.Left += dx;
+        if (move || (resizeEdges & ResizeEdge.Right) != 0)
+            target.Right += dx;
+        if (move || (resizeEdges & ResizeEdge.Top) != 0)
+            target.Top += dy;
+        if (move || (resizeEdges & ResizeEdge.Bottom) != 0)
+            target.Bottom += dy;
+        var guideEdges = (horizontal?.Guide.MovingEdges ?? ResizeEdge.None)
+            | (vertical?.Guide.MovingEdges ?? ResizeEdge.None);
+        if (horizontal is not null)
+            guideEdges |= move ? ResizeEdge.Left | ResizeEdge.Right : resizeEdges & (ResizeEdge.Left | ResizeEdge.Right);
+        if (vertical is not null)
+            guideEdges |= move ? ResizeEdge.Top | ResizeEdge.Bottom : resizeEdges & (ResizeEdge.Top | ResizeEdge.Bottom);
+        var snapped = CardBounds(target, shadow);
+        movingGuidePanes.Clear();
+        if (movingDock is { } group)
+        {
+            int groupX = snapped.Left - group.Bounds.Left;
+            int groupY = snapped.Top - group.Bounds.Top;
+            foreach (var pane in group.Panes)
+            {
+                var card = pane.Card;
+                card.Offset(groupX, groupY);
+                movingGuidePanes.Add((pane.Handle, card, guideEdges));
+            }
+        }
+        else
+        {
+            movingGuidePanes.Add((window, snapped, guideEdges));
+        }
+        ShowAlignmentGuides(horizontal?.Guide, vertical?.Guide, sizeSnapDistance: move ? 0 : threshold);
+        return target;
+    }
+
+    private void ShowAlignmentGuides(DesktopSnap.Guide? horizontal, DesktopSnap.Guide? vertical,
+        DesktopDock.Resize? linked = null, Rectangle[]? cards = null, int sizeSnapDistance = 0)
+    {
+        horizontalGuide = horizontal;
+        verticalGuide = vertical;
+        nextGuides.Clear();
+        sizeHints.Clear();
+        foreach (var (handle, card, edges) in movingGuidePanes)
+        {
+            if (edges == ResizeEdge.None)
+                continue;
+            foreach (var target in snapTargets)
+            {
+                if (target.Handle == handle)
+                    continue;
+                var (local, remote) = DesktopSnap.AlignedEdges(card, edges, target.Card);
+                Mark(handle, local);
+                Mark(target.Handle, remote);
+                if (sizeSnapDistance > 0 && DesktopSnap.IsWithinSizeRange(card, target.Card, sizeSnapDistance))
+                {
+                    MarkSizeMatch(handle, target.Handle, edges, ResizeEdge.Left | ResizeEdge.Right,
+                        card.Width, target.Card.Width);
+                    MarkSizeMatch(handle, target.Handle, edges, ResizeEdge.Top | ResizeEdge.Bottom,
+                        card.Height, target.Card.Height);
+                }
+            }
+        }
+        MarkSnap(horizontal);
+        MarkSnap(vertical);
+        if (linked is not null && cards is not null)
+        {
+            dockSizeGuides.Clear();
+            linked.AddSizeGuides(dockSizeGuides);
+            Rectangle? groupBounds = null;
+            foreach (var size in dockSizeGuides)
+            {
+                if (!visibleSurfaces.ContainsKey(size.Reference))
+                    continue;
+                Mark(size.Reference, size.Edges);
+                if (size.Moving is { } pane)
+                {
+                    Mark(pane, size.Edges);
+                }
+                else
+                {
+                    groupBounds ??= cards.Aggregate(Rectangle.Union);
+                    for (int i = 0; i < cards.Length; i++)
+                        Mark(linked.Group.Panes[i].Handle, OuterEdges(cards[i], groupBounds.Value) & size.Edges);
+                }
+                MarkSize(size.Moving ?? registeredHandle, size.Edges, size.Size);
+            }
+        }
+
+        foreach (var handle in shownGuides.Keys)
+            if (!nextGuides.ContainsKey(handle) && visibleSurfaces.TryGetValue(handle, out var noLongerAligned))
+                noLongerAligned.view.ShowSnapGuide(ResizeEdge.None);
+        foreach (var (handle, edges) in nextGuides)
+        {
+            if (!visibleSurfaces.TryGetValue(handle, out var aligned))
+                continue;
+            var (width, height) = sizeHints.GetValueOrDefault(handle);
+            // Keep each dimension's words and percentage together when the badge wraps.
+            var widthLabel = Caption(width, "同\u2060宽", "宽\u2060度\u00A050%");
+            var heightLabel = Caption(height, "同\u2060高", "高\u2060度\u00A050%");
+            var label = widthLabel is null ? heightLabel : heightLabel is null ? widthLabel : widthLabel + " · " + heightLabel;
+            aligned.view.ShowSnapGuide(edges, label);
+        }
+        (shownGuides, nextGuides) = (nextGuides, shownGuides);
+
+        void MarkSnap(DesktopSnap.Guide? guide)
+        {
+            if (guide is not { } match)
+                return;
+            if (movingDock is null)
+                Mark(registeredHandle, match.MovingEdges);
+            Mark(match.Target, match.ReferenceEdges);
+            MarkSize(registeredHandle, match.MovingEdges, match.Size);
+        }
+
+        void MarkSize(IntPtr handle, ResizeEdge edges, DesktopSnap.SizeMatch match)
+        {
+            if (match == DesktopSnap.SizeMatch.None)
+                return;
+            var (width, height) = sizeHints.GetValueOrDefault(handle);
+            if ((edges & (ResizeEdge.Left | ResizeEdge.Right)) != 0)
+                width |= match;
+            if ((edges & (ResizeEdge.Top | ResizeEdge.Bottom)) != 0)
+                height |= match;
+            sizeHints[handle] = (width, height);
+        }
+
+        void MarkSizeMatch(IntPtr handle, IntPtr reference, ResizeEdge activeEdges, ResizeEdge axis, int size, int referenceSize)
+        {
+            if ((activeEdges & axis) == 0)
+                return;
+            var match = DesktopSnap.MatchingSize(size, referenceSize);
+            if (match == DesktopSnap.SizeMatch.None)
+                return;
+            Mark(handle, axis);
+            Mark(reference, axis);
+            MarkSize(handle, axis, match);
+        }
+
+        static string? Caption(DesktopSnap.SizeMatch match, string equal, string half) => match switch
+        {
+            DesktopSnap.SizeMatch.Equal => equal,
+            DesktopSnap.SizeMatch.Half => half,
+            DesktopSnap.SizeMatch.Equal | DesktopSnap.SizeMatch.Half => equal + "\u00A0·\u00A0" + half,
+            _ => null
+        };
+
+        void Mark(IntPtr handle, ResizeEdge edges)
+        {
+            if (edges != ResizeEdge.None)
+                nextGuides[handle] = nextGuides.GetValueOrDefault(handle) | edges;
+        }
+    }
+
+    private void ResetSnapGuides()
+    {
+        horizontalGuide = verticalGuide = null;
+        HideSnapGuides();
+    }
+
+    private void HideSnapGuides()
+    {
+        foreach (var handle in shownGuides.Keys)
+            if (visibleSurfaces.TryGetValue(handle, out var surface))
+                surface.view.ShowSnapGuide(ResizeEdge.None);
+        shownGuides.Clear();
+    }
+
+    private void UnregisterSnapTarget()
+    {
+        if (registeredHandle == IntPtr.Zero)
+            return;
+        if (dockSelection.Contains(registeredHandle))
+        {
+            sweepOwner?.EndDockSelection(cancel: true);
+            ClearDockSelection();
+        }
+        visibleSurfaces.Remove(registeredHandle);
+        registeredHandle = IntPtr.Zero;
+        view.ShowSnapGuide(ResizeEdge.None);
+        view.ShowDockSelection(ResizeEdge.None);
+        view.SetDockAppearance(null);
+        QueueDockRefresh();
+    }
+
+    private static int ShadowPixels(double scale) => (int)Math.Round(DesktopNoteView.ShadowMargin * scale);
+
+    private static Rectangle CardBounds(Native.Rect bounds, int shadow) =>
+        Rectangle.FromLTRB(bounds.Left + shadow, bounds.Top + shadow, bounds.Right - shadow, bounds.Bottom - shadow);
 
     private static double WindowScale(IntPtr window)
     {
@@ -387,30 +833,35 @@ internal sealed class DesktopSurface : IDisposable
     }
 
     private static int ToPixels(int cardUnits, double scale) =>
-        (int)Math.Round((cardUnits + 2 * NoteView.ShadowMargin) * scale);
+        (int)Math.Round((cardUnits + 2 * DesktopNoteView.ShadowMargin) * scale);
 
     private static int ToCardUnits(int pixels, double scale) =>
-        (int)Math.Round(pixels / scale) - 2 * NoteView.ShadowMargin;
+        (int)Math.Round(pixels / scale) - 2 * DesktopNoteView.ShadowMargin;
 
     private void ResetHost()
     {
-        EndDrag();
+        FinishBeforeHiding();
+        UnregisterSnapTarget();
         if (source is { IsDisposed: false })
         {
             source.RootVisual = null;
             source.Dispose();
         }
         source = null;
+        viewportSlot = null;
+        viewport.SetSlot(null);
     }
 
     public void Dispose()
     {
         disposed = true;
         ResetHost();
+        undoPlacements.RemoveAll(edit => edit.Changes.Any(change => change.Before.Surface == this));
+        redoPlacements.RemoveAll(edit => edit.Changes.Any(change => change.Before.Surface == this));
     }
 }
 
-internal static class Native
+internal static partial class Native
 {
     public const int Overlapped = 0;
     public const int Popup = unchecked((int)0x80000000);
@@ -427,9 +878,11 @@ internal static class Native
     public const uint HideWindow = 0x0080;
     public const uint NoOwnerZOrder = 0x0200;
     public const int HotKeyMessage = 0x0312;
+    public const int CloseMessage = 0x0010;
     public const int MouseActivate = 0x0021;
     public const int ActivateAndDeliver = 1;
     public const int WindowPosChanging = 0x0046;
+    public const int WindowPosChanged = 0x0047;
     public const int NcCalcSize = 0x0083;
     public const int SysCommand = 0x0112;
     public const int MinimizeCommand = 0xF020;
@@ -454,6 +907,22 @@ internal static class Native
 
     public static bool PrimaryButtonDown() => GetAsyncKeyState(Forms.SystemInformation.MouseButtonsSwapped ? 0x02 : 0x01) < 0;
 
+    public static bool EscapeDown() => IsKeyDown(Forms.Keys.Escape);
+
+    public static System.Drawing.Point? MouseMessagePosition(int timestamp)
+    {
+        if (GetMessageTime() != timestamp)
+            return null;
+        uint packed = GetMessagePos();
+        return new System.Drawing.Point(unchecked((short)packed), unchecked((short)(packed >> 16)));
+    }
+
+    public static bool DockModifierDown() =>
+        IsKeyDown(Forms.Keys.ShiftKey) && !IsKeyDown(Forms.Keys.ControlKey) && !IsKeyDown(Forms.Keys.Menu) &&
+        !IsKeyDown(Forms.Keys.LWin) && !IsKeyDown(Forms.Keys.RWin);
+
+    private static bool IsKeyDown(Forms.Keys key) => GetAsyncKeyState((int)key) < 0;
+
     [StructLayout(LayoutKind.Sequential)]
     public struct Point(int x, int y)
     {
@@ -467,6 +936,9 @@ internal static class Native
         public int Left = left, Top = top, Right = right, Bottom = bottom;
         public readonly int Width => Right - Left;
         public readonly int Height => Bottom - Top;
+        public readonly bool Contains(Rect bounds) =>
+            Left <= bounds.Left && Top <= bounds.Top && Right >= bounds.Right && Bottom >= bounds.Bottom;
+        public readonly Rect Translate(int dx, int dy) => new(Left + dx, Top + dy, Right + dx, Bottom + dy);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -494,6 +966,12 @@ internal static class Native
     public static extern bool IsWindowVisible(IntPtr window);
 
     [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr window);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern bool SetWindowText(IntPtr window, string text);
+
+    [DllImport("user32.dll")]
     public static extern IntPtr GetWindow(IntPtr window, int command);
 
     [DllImport("user32.dll")]
@@ -506,10 +984,29 @@ internal static class Native
     public static extern bool GetCursorPos(out Point point);
 
     [DllImport("user32.dll")]
+    private static extern int GetMessageTime();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetMessagePos();
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr WindowFromPoint(Point point);
+
+    [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int key);
 
     [DllImport("user32.dll")]
     public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr BeginDeferWindowPos(int count);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr DeferWindowPos(IntPtr batch, IntPtr window, IntPtr after, int x, int y,
+        int width, int height, uint flags);
+
+    [DllImport("user32.dll")]
+    public static extern bool EndDeferWindowPos(IntPtr batch);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int RegisterWindowMessage(string name);

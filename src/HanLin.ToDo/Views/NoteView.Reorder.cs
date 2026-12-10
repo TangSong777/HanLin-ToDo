@@ -16,53 +16,61 @@ namespace HanLin.ToDo;
 internal sealed partial class NoteView
 {
     private sealed record TaskRow(Border Face, Thumb? Handle, Border Feedback, CheckBox Check);
-    private readonly record struct DropLocation(TodoItem Item, bool After);
+    private readonly record struct RowMove(int From, int To, double[]? PreviousTops);
+    private sealed record RowDrag(Thumb Handle, Border[] Group, int OriginalIndex, Point Origin,
+        Vector GrabOffset, Panel? DropArea)
+    {
+        public Border Source => Group[OriginalIndex];
+    }
+
+    private sealed record RowDragPreview(Grid Ghost, TranslateTransform Position, double RowHeight);
     private const int ReorderMotionMs = 160;
-    private sealed record TaskDragPreview(
-        Grid Ghost, TranslateTransform Position, TodoItem[] Group, int OriginalIndex, double RowHeight);
 
     private readonly Dictionary<TodoItem, TaskRow> taskRows = [];
-    private readonly DispatcherTimer taskReorderTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
-    private readonly Canvas taskDragLayer = new() { IsHitTestVisible = false, ClipToBounds = true };
-    private TodoItem? draggedTask;
-    private TaskDragPreview? taskDragPreview;
+    private readonly DispatcherTimer rowReorderTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
+    private readonly Canvas rowDragLayer = new() { IsHitTestVisible = false, ClipToBounds = true };
+    private RowDrag? rowDrag;
+    private RowDragPreview? rowDragPreview;
     private int dragDestination;
-    private Point dragOrigin;
-    private Vector dragGrabOffset;
 
     private bool CanReorder => !selecting && SearchQuery.Length == 0 && ActiveView != TodoViews.Trash && !IsEditingTask;
 
-    private Thumb CreateTaskHandle(TodoItem item)
+    private Thumb CreateRowHandle(string title, Border face, Panel group, Action<RowMove> move, bool limitToGroup = false)
     {
         var handle = new Thumb
         {
             Style = (Style)Application.Current.FindResource("SoftTaskHandle"),
             ToolTip = "拖动排序，也可按上下键移动。"
         };
-        handle.AutomationName("拖动排序 " + item.Title);
+        handle.AutomationName("拖动排序 " + title);
         handle.DragStarted += (_, _) =>
         {
-            if (!CanReorder || !taskRows.TryGetValue(item, out var row))
+            if (!CanReorder)
                 return;
-            draggedTask = item;
-            dragOrigin = Mouse.GetPosition(taskDragLayer);
-            dragGrabOffset = dragOrigin - row.Face.TranslatePoint(new Point(), taskDragLayer);
             handle.Focus();
+            var faces = group.Children.OfType<Border>().ToArray();
+            int index = Array.IndexOf(faces, face);
+            if (index < 0 || faces.Length < 2)
+                return;
+            Point origin = Mouse.GetPosition(rowDragLayer);
+            rowDrag = new(handle, faces, index, origin,
+                origin - face.TranslatePoint(new Point(), rowDragLayer), limitToGroup ? group : null);
         };
-        handle.DragDelta += (_, _) => ContinueTaskDrag();
+        handle.DragDelta += (_, _) => ContinueRowDrag();
         handle.DragCompleted += (_, args) =>
         {
-            if (draggedTask != item)
+            if (rowDrag is not { } drag || drag.Handle != handle)
                 return;
-            if (!args.Canceled && taskDragPreview is not null)
-                ContinueTaskDrag();
-            if (!args.Canceled && taskDragPreview is { } preview && dragDestination != preview.OriginalIndex)
+            if (!args.Canceled && CanReorder && rowDragPreview is { } preview)
             {
-                var target = new DropLocation(preview.Group[dragDestination], dragDestination > preview.OriginalIndex);
-                MoveTask(item, target, preview: preview);
+                ContinueRowDrag();
+                if (dragDestination != drag.OriginalIndex)
+                {
+                    CommitRowMove(drag.Group, drag.OriginalIndex, dragDestination, move, preview);
+                    return;
+                }
             }
-            else
-                ClearTaskDrag(animateReset: true);
+            ClearRowDrag(animateReset: true);
         };
         handle.PreviewKeyDown += (_, args) =>
         {
@@ -71,40 +79,44 @@ internal sealed partial class NoteView
                 handle.CancelDrag();
                 args.Handled = true;
             }
-            else if (!handle.IsDragging && args.Key is Key.Up or Key.Down)
+            else if (!handle.IsDragging && CanReorder && args.Key is Key.Up or Key.Down)
             {
-                MoveTaskBy(item, args.Key == Key.Up ? -1 : 1);
+                var faces = group.Children.OfType<Border>().ToArray();
+                int index = Array.IndexOf(faces, face);
+                int destination = index + (args.Key == Key.Up ? -1 : 1);
+                if (index >= 0 && destination >= 0 && destination < faces.Length)
+                    CommitRowMove(faces, index, destination, move);
                 args.Handled = true;
             }
         };
         return handle;
     }
 
-    private void ContinueTaskDrag()
+    private void ContinueRowDrag()
     {
-        if (draggedTask is not { } item || !taskRows.TryGetValue(item, out var source))
+        if (rowDrag is not { } drag)
             return;
-        Point cursor = Mouse.GetPosition(taskDragLayer);
-        var preview = taskDragPreview;
+        Point cursor = Mouse.GetPosition(rowDragLayer);
+        var preview = rowDragPreview;
         if (preview is null)
         {
-            if (Math.Abs(cursor.X - dragOrigin.X) < SystemParameters.MinimumHorizontalDragDistance &&
-                Math.Abs(cursor.Y - dragOrigin.Y) < SystemParameters.MinimumVerticalDragDistance)
+            if (Math.Abs(cursor.X - drag.Origin.X) < SystemParameters.MinimumHorizontalDragDistance &&
+                Math.Abs(cursor.Y - drag.Origin.Y) < SystemParameters.MinimumVerticalDragDistance)
                 return;
-            preview = taskDragPreview = CreateTaskDragPreview(item, source.Face);
-            dragDestination = preview.OriginalIndex;
-            taskDragLayer.Children.Insert(0, preview.Ghost);
-            Ui.Fade(source.Face, source.Face.Opacity, 0, Ui.FastMotion);
+            preview = rowDragPreview = CreateRowDragPreview(drag.Source);
+            dragDestination = drag.OriginalIndex;
+            rowDragLayer.Children.Add(preview.Ghost);
+            Ui.Fade(drag.Source, drag.Source.Opacity, 0, Ui.FastMotion);
         }
 
-        double left = TaskRowBounds(source.Face).Left;
-        preview.Position.X = Math.Clamp(cursor.X - dragGrabOffset.X, left - 8, left + 8);
-        preview.Position.Y = cursor.Y - dragGrabOffset.Y;
-        ShowDragDestination(preview, IsNearTaskViewport(cursor) ? FindDragDestination(preview, cursor.Y) : preview.OriginalIndex);
-        taskReorderTimer.IsEnabled = TaskDragScrollStep(cursor) != 0;
+        double left = RowBounds(drag.Source).Left;
+        preview.Position.X = Math.Clamp(cursor.X - drag.GrabOffset.X, left - 8, left + 8);
+        preview.Position.Y = cursor.Y - drag.GrabOffset.Y;
+        ShowDragDestination(drag, preview, CanDropAt(drag, cursor) ? FindDragDestination(drag, cursor.Y) : drag.OriginalIndex);
+        rowReorderTimer.IsEnabled = RowDragScrollStep(drag, cursor) != 0;
     }
 
-    private TaskDragPreview CreateTaskDragPreview(TodoItem item, Border row)
+    private static RowDragPreview CreateRowDragPreview(Border row)
     {
         var position = new TranslateTransform();
         var scale = new ScaleTransform(1, 1);
@@ -135,10 +147,6 @@ internal sealed partial class NoteView
             }
         });
 
-        var group = taskRows.Where(pair => InSameOrderGroup(item, pair.Key))
-            .OrderBy(pair => TaskRowBounds(pair.Value.Face).Top)
-            .Select(pair => pair.Key).ToArray();
-        // Lift the row into place instead of snapping it under the cursor.
         Ui.Fade(ghost, 0.7, 0.94, Ui.FastMotion);
         if (Ui.MotionEnabled)
         {
@@ -150,56 +158,62 @@ internal sealed partial class NoteView
             scale.BeginAnimation(ScaleTransform.ScaleXProperty, lift);
             scale.BeginAnimation(ScaleTransform.ScaleYProperty, lift.Clone());
         }
-        return new(ghost, position, group, Array.IndexOf(group, item),
-            row.ActualHeight + row.Margin.Top + row.Margin.Bottom);
+        return new(ghost, position, row.ActualHeight + row.Margin.Top + row.Margin.Bottom);
     }
 
-    private int FindDragDestination(TaskDragPreview preview, double y)
+    private int FindDragDestination(RowDrag drag, double y)
     {
         // The displayed group is ordered top to bottom. Find the first midpoint below the cursor.
-        var group = preview.Group;
         int first = 0;
-        int last = group.Length;
+        int last = drag.Group.Length;
         while (first < last)
         {
             int middle = first + (last - first) / 2;
-            Rect bounds = TaskRowBounds(taskRows[group[middle]].Face);
+            Rect bounds = RowBounds(drag.Group[middle]);
             if (y < bounds.Top + bounds.Height / 2)
                 last = middle;
             else
                 first = middle + 1;
         }
 
-        return first - (first > preview.OriginalIndex ? 1 : 0);
+        return first - (first > drag.OriginalIndex ? 1 : 0);
     }
 
-    private Rect TaskRowBounds(Border row)
+    private Rect RowBounds(Border row)
     {
         // Use the arranged position so animated rows cannot move their own hit thresholds.
         var parent = (UIElement)VisualTreeHelper.GetParent(row);
         var offset = VisualTreeHelper.GetOffset(row);
-        return new Rect(parent.TranslatePoint(new Point(offset.X, offset.Y), taskDragLayer), row.RenderSize);
+        return new Rect(parent.TranslatePoint(new Point(offset.X, offset.Y), rowDragLayer), row.RenderSize);
     }
 
-    private bool IsNearTaskViewport(Point cursor) =>
-        cursor.X >= -16 && cursor.X <= taskDragLayer.ActualWidth + 16 &&
-        cursor.Y >= -18 && cursor.Y <= taskDragLayer.ActualHeight + 18;
-
-    private void ScrollTaskDrag()
+    private bool CanDropAt(RowDrag drag, Point cursor)
     {
-        double step = TaskDragScrollStep(Mouse.GetPosition(taskDragLayer));
+        if (drag.DropArea is { } area)
+        {
+            var viewport = new Rect(0, 0, taskScroll.ViewportWidth, rowDragLayer.ActualHeight);
+            return viewport.Contains(cursor) && new Rect(area.TranslatePoint(new Point(), rowDragLayer), area.RenderSize)
+                .Contains(cursor);
+        }
+        return cursor.X >= -16 && cursor.X <= rowDragLayer.ActualWidth + 16 &&
+            cursor.Y >= -18 && cursor.Y <= rowDragLayer.ActualHeight + 18;
+    }
+
+    private void ScrollRowDrag()
+    {
+        double step = rowDrag is { } drag ? RowDragScrollStep(drag, Mouse.GetPosition(rowDragLayer)) : 0;
         if (step == 0)
         {
-            taskReorderTimer.Stop();
+            rowReorderTimer.Stop();
             return;
         }
         taskScroll.ScrollToVerticalOffset(Math.Clamp(taskScroll.VerticalOffset + step, 0, taskScroll.ScrollableHeight));
     }
 
-    private double TaskDragScrollStep(Point cursor)
+    private double RowDragScrollStep(RowDrag drag, Point cursor)
     {
-        double viewport = taskDragLayer.ActualHeight;
-        if (viewport <= 0 || !IsNearTaskViewport(cursor))
+        double viewport = rowDragLayer.ActualHeight;
+        if (viewport <= 0 || !CanDropAt(drag, cursor))
             return 0;
         double edge = Math.Min(44, viewport / 3);
         if (cursor.Y < edge && taskScroll.VerticalOffset > 0)
@@ -216,13 +230,13 @@ internal sealed partial class NoteView
         return 2 + 9 * closeness;
     }
 
-    private void ShowDragDestination(TaskDragPreview preview, int destination)
+    private void ShowDragDestination(RowDrag drag, RowDragPreview preview, int destination)
     {
         int previous = dragDestination;
         if (previous == destination)
             return;
         dragDestination = destination;
-        int origin = preview.OriginalIndex;
+        int origin = drag.OriginalIndex;
         bool animate = Ui.MotionEnabled;
         // Only the rows between the two destinations change their offsets.
         for (int i = Math.Min(previous, destination); i <= Math.Max(previous, destination); i++)
@@ -231,7 +245,7 @@ internal sealed partial class NoteView
                 continue;
             double shift = i >= destination && i < origin ? preview.RowHeight
                 : i > origin && i <= destination ? -preview.RowHeight : 0;
-            ShiftRow(taskRows[preview.Group[i]].Face, shift, animate);
+            ShiftRow(drag.Group[i], shift, animate);
         }
     }
 
@@ -263,91 +277,91 @@ internal sealed partial class NoteView
         }
     }
 
-    private void ClearTaskDrag(bool animateReset = false)
+    private void ClearRowDrag(bool animateReset = false)
     {
-        taskReorderTimer.Stop();
-        TaskRow? row = draggedTask is { } item ? taskRows.GetValueOrDefault(item) : null;
-        draggedTask = null;
-        if (taskDragPreview is { } preview)
-        {
-            taskDragLayer.Children.Remove(preview.Ghost);
-            taskDragPreview = null;
-            bool animate = animateReset && Ui.MotionEnabled;
-            foreach (var peer in preview.Group)
-                ShiftRow(taskRows[peer].Face, 0, animate);
-            if (row is not null)
-            {
-                Ui.Fade(row.Face, row.Face.Opacity, 1, animateReset ? Ui.FastMotion : 0);
-            }
-        }
-        if (row?.Handle is { IsDragging: true } handle)
-            handle.CancelDrag();
-    }
-
-    private void MoveTaskBy(TodoItem item, int direction)
-    {
-        if (!CanReorder)
+        rowReorderTimer.Stop();
+        var drag = rowDrag;
+        rowDrag = null;
+        if (drag is null)
             return;
-        var peers = VisibleTasks().Where(peer => InSameOrderGroup(item, peer)).ToArray();
-        int index = Array.IndexOf(peers, item);
-        int destination = index + direction;
-        if (index >= 0 && destination >= 0 && destination < peers.Length)
-            MoveTask(item, new(peers[destination], direction > 0));
+        if (rowDragPreview is { } preview)
+        {
+            rowDragLayer.Children.Remove(preview.Ghost);
+            rowDragPreview = null;
+            bool animate = animateReset && Ui.MotionEnabled;
+            foreach (var face in drag.Group)
+                ShiftRow(face, 0, animate);
+            Ui.Fade(drag.Source, drag.Source.Opacity, 1, animateReset ? Ui.FastMotion : 0);
+        }
+        if (drag.Handle.IsDragging)
+            drag.Handle.CancelDrag();
     }
 
-    private void MoveTask(TodoItem item, DropLocation location, bool showFeedback = true, TaskDragPreview? preview = null)
+    private void CommitRowMove(Border[] faces, int from, int to, Action<RowMove> move, RowDragPreview? preview = null)
     {
+        double[]? tops = null;
+        if (Ui.MotionEnabled)
+        {
+            var next = faces.ToList();
+            Border source = next[from];
+            next.RemoveAt(from);
+            next.Insert(to, source);
+            tops = next.Select(face => face == source && preview is not null
+                ? preview.Position.Y : face.TranslatePoint(new Point(), rowDragLayer).Y).ToArray();
+        }
+        ClearRowDrag();
+        move(new RowMove(from, to, tops));
+    }
+
+    private void AnimateRowMove(IEnumerable<Border> rows, RowMove move)
+    {
+        if (move.PreviousTops is not { } tops)
+            return;
+        var faces = rows.ToArray();
+        if (faces.Length != tops.Length)
+            return;
+        taskScroll.UpdateLayout();
+        for (int i = 0; i < faces.Length; i++)
+        {
+            double delta = tops[i] - RowBounds(faces[i]).Y;
+            if (Math.Abs(delta) > 0.5)
+                ShiftRow(faces[i], 0, animate: true, from: delta);
+        }
+    }
+
+    private void MoveTask(TodoItem item, RowMove move)
+    {
+        var target = rowOrder.Where(peer => InSameOrderGroup(item, peer)).ElementAtOrDefault(move.To);
+        if (target is null)
+            return;
         var order = VisibleTasks();
         var peers = order.Where(peer => InSameOrderGroup(item, peer)).ToList();
         int prior = peers.IndexOf(item);
-        if (prior < 0)
-        {
-            ClearTaskDrag(animateReset: true);
+        int targetIndex = peers.IndexOf(target);
+        if (prior < 0 || targetIndex < 0 || prior == targetIndex)
             return;
-        }
+
         peers.RemoveAt(prior);
-        int target = peers.IndexOf(location.Item);
-        int destination = target + (location.After ? 1 : 0);
-        if (target < 0 || destination == prior)
-        {
-            ClearTaskDrag(animateReset: true);
-            return;
-        }
-        peers.Insert(destination, item);
+        peers.Insert(targetIndex, item);
         int index = 0;
         for (int slot = 0; slot < order.Length; ++slot)
             if (InSameOrderGroup(item, order[slot]))
                 order[slot] = peers[index++];
 
         bool keepFocus = taskRows.TryGetValue(item, out var source) && source.Handle?.IsKeyboardFocused == true;
-        Point[]? previousPositions = Ui.MotionEnabled ? peers.Select(peer =>
-            peer == item && preview is not null
-                ? new Point(preview.Position.X, preview.Position.Y)
-                : taskRows[peer].Face.TranslatePoint(new Point(), taskDragLayer)).ToArray() : null;
-        ClearTaskDrag();
         ReorderRequested?.Invoke(order);
         var updated = VisibleTasks().Where(peer => InSameOrderGroup(item, peer)).ToArray();
         if (!updated.Select(peer => peer.Line).SequenceEqual(peers.Select(peer => peer.Line)) ||
-            !taskRows.TryGetValue(updated[destination], out var row) || ReferenceEquals(row, source))
+            !taskRows.TryGetValue(updated[targetIndex], out var row) || ReferenceEquals(row, source))
             return;
 
-        if (previousPositions is not null)
-        {
-            taskScroll.UpdateLayout();
-            for (int i = 0; i < updated.Length; i++)
-            {
-                var face = taskRows[updated[i]].Face;
-                double delta = previousPositions[i].Y - TaskRowBounds(face).Y;
-                if (Math.Abs(delta) > 0.5)
-                    ShiftRow(face, 0, animate: true, from: delta);
-            }
-        }
+        AnimateRowMove(updated.Where(taskRows.ContainsKey).Select(peer => taskRows[peer].Face), move);
         if (keepFocus)
             row.Handle?.Focus();
-        if (showFeedback)
-            Ui.FadeDecoration(row.Feedback, 1, 0);
+        Ui.FadeDecoration(row.Feedback, 1, 0);
     }
 
     private static bool InSameOrderGroup(TodoItem first, TodoItem second) =>
         first.Done == second.Done;
+
 }

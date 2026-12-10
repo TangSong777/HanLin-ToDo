@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 
 namespace HanLin.ToDo;
@@ -86,6 +87,9 @@ internal sealed record NoteTheme
         value is { Length: 7 } && value[0] == '#' && value.Skip(1).All(Uri.IsHexDigit);
 }
 
+// Keep physical sizes alongside DIP preferences so shared edges survive fractional DPI and restarts.
+internal sealed record NotePixels(int Width, int Height, int Dpi);
+
 internal sealed record NotePlacement
 {
     public int Left { get; init; }
@@ -93,6 +97,7 @@ internal sealed record NotePlacement
     public int Width { get; init; } = NoteTheme.DefaultWidth;
     public int Height { get; init; } = NoteTheme.DefaultHeight;
     public int Scale { get; init; } = 100;
+    public NotePixels? Pixels { get; init; }
 
     public static NotePlacement From(NotePreferences preferences) => new()
     {
@@ -100,7 +105,16 @@ internal sealed record NotePlacement
         Top = preferences.Top ?? 0,
         Width = preferences.Theme.Width,
         Height = preferences.Theme.Height,
-        Scale = preferences.Theme.Scale
+        Scale = preferences.Theme.Scale,
+        Pixels = preferences.Pixels
+    };
+
+    public NotePreferences ApplyTo(NotePreferences preferences) => preferences with
+    {
+        Left = Left,
+        Top = Top,
+        Pixels = Pixels,
+        Theme = preferences.Theme with { Width = Width, Height = Height, Scale = Scale }
     };
 }
 
@@ -108,6 +122,7 @@ internal sealed record NotePreferences
 {
     public int? Left { get; init; }
     public int? Top { get; init; }
+    public NotePixels? Pixels { get; init; }
     public bool Locked { get; init; }
     public bool Pinned { get; init; }
     public bool ShowCompleted { get; init; }
@@ -117,6 +132,8 @@ internal sealed record NotePreferences
     public bool LegacyTasksHandled { get; init; }
     public NoteTheme Theme { get; init; } = new();
     public Dictionary<string, NotePlacement> Placements { get; init; } = new();
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<Guid, NotePlacement>? TextNotePlacements { get; init; }
 
     public NotePreferences PreserveLockedGeometry(NotePreferences next)
     {
@@ -126,6 +143,7 @@ internal sealed record NotePreferences
         {
             Left = Left,
             Top = Top,
+            Pixels = Pixels,
             Theme = next.Theme with { Width = Theme.Width, Height = Theme.Height, Scale = Theme.Scale }
         };
     }
@@ -133,6 +151,8 @@ internal sealed record NotePreferences
 
 internal sealed class PreferencesFile(string path)
 {
+    private static readonly JsonSerializerOptions SaveOptions = new() { WriteIndented = true };
+
     public NotePreferences Read(out string? warning)
     {
         warning = null;
@@ -145,6 +165,7 @@ internal sealed class PreferencesFile(string path)
             {
                 Theme = (preferences.Theme ?? new()).Normalize(),
                 Placements = preferences.Placements ?? new(),
+                TextNotePlacements = ReadTextNotePlacements(preferences.TextNotePlacements),
                 TaskView = TodoViews.Normalize(preferences.TaskView),
                 Sort = Enum.IsDefined(preferences.Sort) ? preferences.Sort : TaskSort.Due
             };
@@ -158,7 +179,18 @@ internal sealed class PreferencesFile(string path)
     }
 
     public void Save(NotePreferences settings) =>
-        AtomicFile.Write(path, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
+        AtomicFile.Write(path, JsonSerializer.Serialize(settings, SaveOptions));
+
+    private static Dictionary<Guid, NotePlacement>? ReadTextNotePlacements(Dictionary<Guid, NotePlacement>? stored)
+    {
+        if (stored is null)
+            return null;
+        var valid = new Dictionary<Guid, NotePlacement>();
+        foreach (var (id, placement) in stored)
+            if (id != Guid.Empty && placement is { Width: > 0, Height: > 0 })
+                valid.Add(id, placement);
+        return valid.Count == 0 ? null : valid;
+    }
 }
 
 internal sealed class TaskLocation(string profileDirectory, bool commandLineOverride)

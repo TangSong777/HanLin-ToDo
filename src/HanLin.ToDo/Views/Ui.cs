@@ -72,6 +72,7 @@ internal static class Ui
         resources["HeaderBrush"] = new LinearGradientBrush(
             [new(Mix(surface, accent, 0.17), 0), new(surface, 0.33), new(surface, 1)],
             new Point(0, 0), new Point(0.18, 1));
+        resources["DockDividerBrush"] = Brush(Mix(surface, ink, SystemParameters.HighContrast ? 0.65 : 0.24));
         resources["AccentBrush"] = Brush(accent);
         resources["AccentInkBrush"] = Brush(ContrastInk(accent));
         resources["InkBrush"] = Brush(ink);
@@ -379,6 +380,9 @@ internal static class Ui
             "eye" => "M 1.3,7 C 4.2,2.2 9.8,2.2 12.7,7 C 9.8,11.8 4.2,11.8 1.3,7 Z M 8.5,7 A 1.5,1.5 0 0 1 5.5,7 A 1.5,1.5 0 0 1 8.5,7 Z",
             "eye-off" => "M 1.3,7 C 2,5.8 3,4.8 4.1,4.3 M 6.2,3.5 C 8.8,3.2 11.1,4.5 12.7,7 C 12,8.2 11,9.2 9.9,9.7 M 7.8,10.5 C 5.2,10.8 2.9,9.5 1.3,7 M 2,2 L 12,12",
             "file" => "M 3,1.4 H 8.2 L 11,4.2 V 12.6 H 3 Z M 8.2,1.4 V 4.2 H 11 M 5.2,7 H 8.8 M 5.2,9.5 H 8.8",
+            "bold" => "M 4,2.5 H 7 A 2.2,2.2 0 0 1 7,6.9 H 4 M 4,2.5 V 11.5 H 7.7 A 2.3,2.3 0 0 0 7.7,6.9 H 7",
+            "italic" => "M 6.6,2.5 H 11 M 8.8,2.5 L 5.2,11.5 M 3,11.5 H 7.4",
+            "underline" => "M 3.7,2.4 V 6.6 A 3.3,3.3 0 0 0 10.3,6.6 V 2.4 M 2.8,12 H 11.2",
             "paperclip" => "M 10.6,3.2 L 4.2,9.6 A 2.9,2.9 0 0 0 8.3,13.7 L 12,10 A 4.4,4.4 0 0 0 5.8,3.8 L 2.6,7",
             "exit" => "M 6,2 H 2.5 V 12 H 6 M 5,7 H 12 M 9.5,4.5 L 12,7 L 9.5,9.5",
             "chevron" => "M 3,5 L 7,9 L 11,5",

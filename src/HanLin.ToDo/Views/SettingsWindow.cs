@@ -167,7 +167,8 @@ internal sealed class SettingsWindow : Window
         about.Children.Add(Ui.Text($"版本 {version}", 13, "MutedBrush"));
         about.Children.Add(new TextBlock
         {
-            Text = "Ctrl+Alt+T   新建待办\nCtrl+F   搜索待办\nCtrl+,   打开设置", Margin = new Thickness(0, 12, 0, 0)
+            Text = "Ctrl+Alt+T   新建待办\nCtrl+F   搜索待办\nCtrl+,   打开设置\nCtrl+Z   撤销窗口移动或缩放\nCtrl+Y   重做窗口移动或缩放",
+            Margin = new Thickness(0, 12, 0, 0)
         });
 
         message.TextWrapping = TextWrapping.Wrap;

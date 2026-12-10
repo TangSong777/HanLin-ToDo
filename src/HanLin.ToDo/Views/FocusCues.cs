@@ -4,22 +4,25 @@ using System.Windows.Media;
 
 namespace HanLin.ToDo;
 
-/// <summary>鼠标点击没有可聚焦控件的地方时释放键盘焦点，让按钮上的焦点描线随焦点一起消失。</summary>
+/// <summary>点击空白处时清除控件焦点，窗口有快捷键时可将焦点交还给窗口。</summary>
 public static class FocusCues
 {
-    public static void ReleaseFocusOnBlank(DependencyObject root, object? originalSource)
+    public static void ReleaseFocusOnBlank(DependencyObject root, object? originalSource, IInputElement? fallback = null)
     {
-        if (originalSource is DependencyObject source && !HasFocusableAncestor(root, source))
+        if (originalSource is DependencyObject source && !HasFocusableAncestor(root, source, fallback))
         {
-            Keyboard.ClearFocus();
+            if (fallback is null)
+                Keyboard.ClearFocus();
+            else
+                Keyboard.Focus(fallback);
         }
     }
 
-    private static bool HasFocusableAncestor(DependencyObject root, DependencyObject source)
+    private static bool HasFocusableAncestor(DependencyObject root, DependencyObject source, IInputElement? fallback)
     {
         for (DependencyObject? node = source; node is not null && !ReferenceEquals(node, root); node = ParentOf(node))
         {
-            if (node is UIElement { Focusable: true, IsEnabled: true })
+            if (!ReferenceEquals(node, fallback) && node is UIElement { Focusable: true, IsEnabled: true })
             {
                 return true;
             }
