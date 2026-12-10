@@ -17,20 +17,17 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
     private const int SubmenuArrowWidth = 10;
     private const int SubmenuArrowPadding = 8;
     private const int DpiChanged = 0x02E0;
-    private const int MouseLowLevelHook = 14;
     private readonly Drawing.Font menuFont = new("Microsoft YaHei UI", 9f);
     private readonly Drawing.Bitmap imageSlot = new(16, 16);
 
     private readonly Forms.Timer fade = new() { Interval = 15 };
     private readonly Stopwatch opening = new();
-    private readonly MouseHook mouseCallback;
-    private IntPtr mouseHook;
+    private MousePressObserver? mousePresses;
     private int openingId;
     private bool dismissalPending;
 
     public TrayMenu()
     {
-        mouseCallback = ObserveOutsideClick;
         Font = menuFont;
         Renderer = new TrayRenderer();
         Padding = new Forms.Padding(3, 4, 3, 4);
@@ -101,7 +98,7 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
         openingId++;
         dismissalPending = false;
         // The IME can open its own popup without taking foreground focus.
-        mouseHook = SetWindowsHookExW(MouseLowLevelHook, mouseCallback, GetModuleHandleW(null), 0);
+        mousePresses = new MousePressObserver(ObserveOutsideClick);
         UpdateOutline();
         base.OnOpened(e);
         if (!Forms.SystemInformation.HighContrast && Forms.SystemInformation.IsMenuAnimationEnabled && Ui.MotionEnabled)
@@ -120,48 +117,25 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
         base.OnClosed(e);
     }
 
-    private IntPtr ObserveOutsideClick(int code, IntPtr message, IntPtr data)
+    private void ObserveOutsideClick(Drawing.Point point)
     {
-        if (code == 0 && Visible && !dismissalPending &&
-            message.ToInt32() is 0x0201 or 0x0204 or 0x0207 or 0x020B)
+        if (Visible && !dismissalPending && !Bounds.Contains(point))
         {
-            // MSLLHOOKSTRUCT starts with the cursor position in screen coordinates.
-            var point = new Drawing.Point(Marshal.ReadInt32(data), Marshal.ReadInt32(data, sizeof(int)));
-            if (!Bounds.Contains(point))
+            dismissalPending = true;
+            int observedOpening = openingId;
+            BeginInvoke(new Forms.MethodInvoker(() =>
             {
-                dismissalPending = true;
-                int observedOpening = openingId;
-                BeginInvoke(new Forms.MethodInvoker(() =>
-                {
-                    if (Visible && openingId == observedOpening)
-                        Close(Forms.ToolStripDropDownCloseReason.AppClicked);
-                }));
-            }
+                if (Visible && openingId == observedOpening)
+                    Close(Forms.ToolStripDropDownCloseReason.AppClicked);
+            }));
         }
-        return CallNextHookEx(IntPtr.Zero, code, message, data);
     }
 
     private void StopWatchingMouse()
     {
-        if (mouseHook == IntPtr.Zero)
-            return;
-        UnhookWindowsHookEx(mouseHook);
-        mouseHook = IntPtr.Zero;
+        mousePresses?.Dispose();
+        mousePresses = null;
     }
-
-    private delegate IntPtr MouseHook(int code, IntPtr message, IntPtr data);
-
-    [DllImport("user32.dll", ExactSpelling = true)]
-    private static extern IntPtr SetWindowsHookExW(int kind, MouseHook callback, IntPtr module, uint threadId);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
-
-    [DllImport("user32.dll")]
-    private static extern bool UnhookWindowsHookEx(IntPtr hook);
-
-    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
-    private static extern IntPtr GetModuleHandleW(string? name);
 
     protected override void OnSizeChanged(EventArgs e)
     {

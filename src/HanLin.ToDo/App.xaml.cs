@@ -107,6 +107,7 @@ public partial class App : Application
                 }
             }
             Ui.SetTheme(preferences.Theme);
+            textNoteStore = new TextNoteStore(Path.Combine(taskLocation.DefaultDirectory, "TextNotes"));
             note = new NoteView();
             note.Apply(preferences);
             note.SettingsRequested += () =>
@@ -117,12 +118,21 @@ public partial class App : Application
                     ShowSettings();
             };
             note.LockRequested += ToggleLock;
+            note.TextNoteRequested += NewTextNote;
+            note.TextNoteOpenRequested += OpenTextNote;
+            note.TextNoteRenameRequested += RenameTextNote;
+            note.TextNoteDeleteRequested += DeleteTextNote;
+            note.SaveTextNoteOrder = SaveTextNoteOrder;
             note.TopMostRequested += () => ChangePreferences(preferences with { Pinned = !preferences.Pinned });
             note.CompletedRequested += () => ChangePreferences(preferences with { ShowCompleted = !preferences.ShowCompleted });
             note.DoneChanged += (item, done) => Mutate(() => tasks.SetDone(item, done));
             note.SaveEdit = (item, draft) => Mutate(() => tasks.Edit(item, draft));
             note.AddTask = AddTask;
-            note.ViewRequested += view => ChangePreferences(preferences with { TaskView = view });
+            note.ViewRequested += view =>
+            {
+                if (ChangePreferences(preferences with { TaskView = view }) && view == TodoViews.Completed)
+                    note.ExpandCompletedView();
+            };
             note.SortRequested += sort => ChangePreferences(preferences with { Sort = sort });
             note.DetailsRequested = (item, update) => Mutate(() => tasks.UpdateDetails(item, update));
             note.AttachmentRenameRequested = (file, name) => Mutate(() => tasks.RenameAttachment(note.Workspace, file, name));
@@ -132,21 +142,22 @@ public partial class App : Application
             note.RestoreRequested += RestoreTask;
             note.BatchDeleteRequested += DeleteTasks;
             note.ExportRequested += ExportTasks;
-            desktop = new DesktopSurface(note, preferences, SavePlacement);
+            desktop = new DesktopSurface(note, preferences, SaveWindowPlacements);
             note.Workspace = Path.GetDirectoryName(tasks.Path)!;
             current = CleanOldTrash();
             note.UpdateTasks(current);
             note.ShowNotice(warning);
             CreateTray();
-            RegisterHotkey();
+            RegisterHotkeys();
             RefreshDesktop();
+            LoadTextNotes();
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
             timer = new DispatcherTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, (_, _) =>
             {
                 if (alternate is null && ReadDesktopUpdateRequest(desktopData))
                 {
-                    Shutdown();
-                    return;
+                    if (TryExit())
+                        return;
                 }
                 ReloadTasks();
                 DeliverReminders();
@@ -238,7 +249,7 @@ public partial class App : Application
 
     private string? PendingLegacyFile() => preferences.LegacyTasksHandled ? null : taskLocation.LegacyFile;
 
-    private void RegisterHotkey()
+    private void RegisterHotkeys()
     {
         int taskbarCreated = Native.RegisterWindowMessage("TaskbarCreated");
         hotkey = new HwndSource(new HwndSourceParameters("HanLin-ToDo Hotkey", 0, 0)
@@ -246,10 +257,19 @@ public partial class App : Application
             WindowStyle = Native.Popup,
             HwndSourceHook = (IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled) =>
             {
-                if (message == Native.HotKeyMessage && wParam.ToInt32() == HotkeyId)
+                if (message == Native.HotKeyMessage)
                 {
-                    ShowCapture();
-                    handled = true;
+                    switch (wParam.ToInt32())
+                    {
+                        case HotkeyId:
+                            ShowCapture();
+                            handled = true;
+                            break;
+                        case TextNoteHotkeyId:
+                            NewTextNote();
+                            handled = true;
+                            break;
+                    }
                 }
                 else if (taskbarCreated != 0 && message == taskbarCreated)
                 {
@@ -260,10 +280,11 @@ public partial class App : Application
             }
         });
         if (!Native.RegisterHotKey(hotkey.Handle, HotkeyId, CtrlAltNoRepeat, KeyT))
-        {
             note.ShowNotice("Ctrl+Alt+T 已被占用，可以从托盘新建待办。");
-            tray!.Text = "HanLin-ToDo";
-        }
+        bool textNoteHotkey = Native.RegisterHotKey(hotkey.Handle, TextNoteHotkeyId, CtrlAltNoRepeat, KeyY);
+        note.SetTextNoteShortcut(textNoteHotkey ? TextNoteShortcut : null);
+        if (!textNoteHotkey)
+            newTextNoteMenu!.ShowShortcutKeys = false;
     }
 
     private void CreateTray()
@@ -273,12 +294,14 @@ public partial class App : Application
         trayIcon = new Drawing.Icon(stream, size.Width, size.Height);
         trayMenu = new TrayMenu();
         trayMenu.AddAction("新建待办", "plus", ShowCapture, "Ctrl+Alt+T");
-        visibleMenu = trayMenu.AddAction("隐藏便签", "eye-off", () => SetNoteVisible(!noteVisible));
+        newTextNoteMenu = trayMenu.AddAction("新建文本便签", "file", NewTextNote, TextNoteShortcut);
+        trayMenu.AddAction("显示所有文本便签", "eye", RestoreTextNotes);
+        visibleMenu = trayMenu.AddAction("隐藏待办清单", "eye-off", () => SetNoteVisible(!noteVisible));
         trayMenu.AddAction("设置…", "settings", ShowSettings);
         trayMenu.AddAction("打开数据文件夹", "file", OpenDataFolder);
         trayMenu.AddAction("打开任务文件", "file", OpenTaskFile);
         trayMenu.Items.Add(new Forms.ToolStripSeparator());
-        trayMenu.AddAction("退出 HanLin-ToDo", "exit", Shutdown);
+        trayMenu.AddAction("退出 HanLin-ToDo", "exit", () => TryExit());
         tray = new Forms.NotifyIcon { Icon = trayIcon, Text = "寒淋待办·HanLin-ToDo", ContextMenuStrip = trayMenu, Visible = true };
         tray.MouseClick += (_, args) =>
         {
@@ -465,8 +488,15 @@ public partial class App : Application
                     ? null : directory,
                 LegacyTasksHandled = true
             };
-        if (ChangePreferences(updated))
+        bool scaleChanged = theme.Scale != preferences.Theme.Scale && !preferences.Locked;
+        bool sizeChanged = !scaleChanged && (theme.Width != preferences.Theme.Width || theme.Height != preferences.Theme.Height);
+        bool saved = sizeChanged && desktop is not null
+            ? desktop.RecordSizeChange(() => ChangePreferences(updated))
+            : ChangePreferences(updated);
+        if (saved)
         {
+            if (scaleChanged)
+                DesktopSurface.ClearPlacementHistory();
             if (replacementSnapshot is not null)
             {
                 tasks = replacement;
@@ -500,42 +530,37 @@ public partial class App : Application
         try
         {
             storage.Save(next);
-            if (next.Theme.Accent != preferences.Theme.Accent || next.Theme.Surface != preferences.Theme.Surface
-                || next.Theme.Font != preferences.Theme.Font || next.Theme.TitleFont != preferences.Theme.TitleFont)
-                Ui.SetTheme(next.Theme);
-            preferences = next;
-            note.Apply(preferences);
-            desktop?.Apply(preferences);
-            settingsWindow?.FollowWindowGeometry(preferences);
-            note.ShowNotice(null);
-            return true;
         }
         catch (Exception ex) when (IsExpected(ex))
         {
             note.ShowNotice("保存便签设置失败。");
             return false;
         }
+        ApplyPreferences(next);
+        return true;
     }
 
-    private void SavePlacement(NotePreferences next)
+    private void ApplyPreferences(NotePreferences next)
     {
-        var placements = new Dictionary<string, NotePlacement>(next.Placements)
-        {
-            [displaySignature] = NotePlacement.From(next)
-        };
-        ChangePreferences(next with { Placements = placements });
+        // The main window's dimensions are not part of the text notes' shared appearance.
+        var previousTheme = preferences.Theme with { Width = next.Theme.Width, Height = next.Theme.Height };
+        bool themeChanged = next.Theme != previousTheme;
+        if (next.Theme.Accent != preferences.Theme.Accent || next.Theme.Surface != preferences.Theme.Surface
+            || next.Theme.Font != preferences.Theme.Font || next.Theme.TitleFont != preferences.Theme.TitleFont)
+            Ui.SetTheme(next.Theme);
+        preferences = next;
+        note.Apply(preferences);
+        desktop?.Apply(preferences);
+        if (themeChanged)
+            foreach (var textNote in textNotes.Values)
+                textNote.UpdateTheme(next.Theme);
+        settingsWindow?.FollowWindowGeometry(preferences);
+        note.ShowNotice(null);
     }
 
     private static NotePreferences ApplyPlacement(NotePreferences preferences, string signature)
     {
-        if (!preferences.Placements.TryGetValue(signature, out var saved))
-            return preferences;
-        return preferences with
-        {
-            Left = saved.Left,
-            Top = saved.Top,
-            Theme = preferences.Theme with { Width = saved.Width, Height = saved.Height, Scale = saved.Scale }
-        };
+        return preferences.Placements.TryGetValue(signature, out var saved) ? saved.ApplyTo(preferences) : preferences;
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
@@ -558,20 +583,18 @@ public partial class App : Application
         string next = DisplayLayout.Signature();
         if (next == displaySignature)
             return;
+        DesktopSurface.ClearPlacementHistory();
         var placements = new Dictionary<string, NotePlacement>(preferences.Placements);
         if (preferences.Left is not null && preferences.Top is not null)
             placements[displaySignature] = NotePlacement.From(preferences);
         displaySignature = next;
+        foreach (var textNote in textNotes.Values)
+            textNote.Reposition();
         var applied = preferences with { Placements = placements };
         if (placements.TryGetValue(next, out var saved))
-            applied = applied with
-            {
-                Left = saved.Left,
-                Top = saved.Top,
-                Theme = applied.Theme with { Width = saved.Width, Height = saved.Height, Scale = saved.Scale }
-            };
+            applied = saved.ApplyTo(applied);
         else
-            applied = applied with { Left = null, Top = null };
+            applied = applied with { Left = null, Top = null, Pixels = null };
         ChangePreferences(applied, keepLockedGeometry: false);
     }
 
@@ -722,7 +745,7 @@ public partial class App : Application
         if (visibleMenu is not null)
         {
             visibleMenu.Tag = visible ? "eye-off" : "eye";
-            visibleMenu.Text = visible ? "隐藏便签" : "显示便签";
+            visibleMenu.Text = visible ? "隐藏待办清单" : "显示待办清单";
         }
         RefreshDesktop();
     }
@@ -732,6 +755,8 @@ public partial class App : Application
         try
         {
             desktop?.SetVisible(noteVisible);
+            foreach (var textNote in textNotes.Values)
+                textNote.RefreshDesktop();
         }
         catch (Exception ex) when (ex is InvalidOperationException or ExternalException)
         {
@@ -749,6 +774,7 @@ public partial class App : Application
         if (hotkey is { IsDisposed: false })
         {
             Native.UnregisterHotKey(hotkey.Handle, HotkeyId);
+            Native.UnregisterHotKey(hotkey.Handle, TextNoteHotkeyId);
             hotkey.Dispose();
         }
         if (tray is not null)
@@ -758,6 +784,11 @@ public partial class App : Application
         }
         trayMenu?.Dispose();
         trayIcon?.Dispose();
+        foreach (var textNote in textNotes.Values)
+        {
+            textNote.PrepareForExit(recoverFocus: false);
+            textNote.Release();
+        }
         desktop?.Dispose();
         if (ownsInstance)
             instance?.ReleaseMutex();

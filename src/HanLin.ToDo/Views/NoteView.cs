@@ -9,33 +9,29 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Effects;
 using System.Windows.Threading;
 
 namespace HanLin.ToDo;
 
-internal sealed partial class NoteView : Border
+internal sealed partial class NoteView : DesktopNoteView
 {
-    public const int ShadowMargin = 9;
     private const int CompletedRowLimit = 200;
     private const int TrashRowLimit = 200;
-    private readonly Border card;
-    private readonly Border shadow;
-    private readonly Border titleBand;
-    private readonly Grid layout;
-    private readonly Button lockButton;
-    private readonly FrameworkElement dragGrip;
-    private readonly FrameworkElement sizeGrip;
+    private const double RowHandleWidth = 22;
+    private const double RowIconWidth = 28;
+    private const double RowHeaderHeight = 30;
+    private static readonly Thickness RowTitlePadding = new(4, 0, 2, 0);
+    private readonly Button pendingButton;
     private readonly Button completedButton;
-    private readonly Button topMostButton;
     private readonly Button expandAllButton;
+    private readonly Button textNoteButton;
     private readonly RotateTransform expandAllRotation;
     private readonly ScrollViewer taskScroll;
     private readonly StackPanel taskList = new() { Margin = new Thickness(11, 2, 11, 6) };
     private readonly StackPanel pending = new();
     private readonly StackPanel completed = new();
-    private readonly TextBlock notice = Ui.Text("", 12, "OverdueBrush");
-    private readonly TextBlock taskCount = Ui.Text("", 12, "MutedBrush");
+    private readonly TextBlock notice = Ui.Text("", StatusTextSize, "OverdueBrush");
+    private readonly TextBlock taskCount = Ui.Text("", StatusTextSize, "MutedBrush");
     private TodoSnapshot snapshot = new("", []);
     private NotePreferences settings = new();
     private CaptureWindow? editWindow;
@@ -48,97 +44,70 @@ internal sealed partial class NoteView : Border
     private bool initialized;
     private bool loadedTasks;
     private bool deferredRowRefresh;
+    private bool pendingExpanded = true;
+    private bool completedViewExpanded = true;
+    private bool? searchCompletedExpanded;
     private readonly HashSet<string> enteringRows = [];
     private readonly List<TodoItem> rowOrder = [];
     // 列表刷新会重建全部行，样式查一次就够；主题换了（Ui.ThemeVersion 变）再取。
     private (int Version, Style Check, Style Row)? rowStyles;
 
     public event Action? SettingsRequested;
-    public event Action? LockRequested;
-    public event Action? TopMostRequested;
+    public event Action? TextNoteRequested;
     public event Action? CompletedRequested;
     public event Action<TodoItem, bool>? DoneChanged;
     public Func<TodoItem, TodoDraft, string?>? SaveEdit { get; set; }
-    public bool IsLocked => settings.Locked;
     // 工作目录；附件记录里存的是相对这里的路径。
     public string Workspace { get; set; } = "";
     public bool IsEditingTask => editWindow is not null;
     public bool IsPickerOpen => quickDate.IsDropDownOpen || quickTime.IsDropDownOpen;
 
-    public NoteView()
+    public NoteView() : base("待办")
     {
-        Padding = new Thickness(ShadowMargin);
-        Ui.ConfigureText(this);
-        SetResourceReference(TextElement.ForegroundProperty, "InkBrush");
+        Layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        Layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        Layout.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+        Layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
 
-        var surface = new Grid();
-        // Keep the shadow's intermediate render target outside the text subtree.
-        shadow = new Border
-        {
-            IsHitTestVisible = false,
-            Effect = new DropShadowEffect { Color = Colors.Black, Opacity = 0.13, BlurRadius = 15, ShadowDepth = 2 }
-        };
-        shadow.SetResourceReference(BackgroundProperty, "SurfaceBrush");
-        surface.Children.Add(shadow);
-        card = new Border { BorderThickness = new Thickness(1) };
-        card.SetResourceReference(BackgroundProperty, "SurfaceBrush");
-        card.SetResourceReference(BorderBrushProperty, "EdgeBrush");
-        RenderOptions.SetClearTypeHint(card, ClearTypeHint.Enabled);
-        surface.Children.Add(card);
-        Child = surface;
-        // 点击空白处时释放键盘焦点，避免焦点描线停留在按钮上。
-        PreviewMouseDown += (_, e) => FocusCues.ReleaseFocusOnBlank(this, e.OriginalSource);
-        layout = new Grid();
-        layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        layout.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
-        layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        card.Child = layout;
-
-        var header = new DockPanel { LastChildFill = true, Height = 46, Margin = new Thickness(9, 0, 8, 0) };
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        DockPanel.SetDock(actions, Dock.Right);
         expandAllButton = Ui.Button("全部展开补充信息", ToggleAllDetails, "chevron");
         expandAllButton.Visibility = Visibility.Collapsed;
         var expandGlyph = (FrameworkElement)expandAllButton.Content;
         expandGlyph.RenderTransformOrigin = new Point(0.5, 0.5);
         expandAllRotation = new RotateTransform();
         expandGlyph.RenderTransform = expandAllRotation;
-        actions.Children.Add(expandAllButton);
-        topMostButton = Ui.Button("置顶显示", () => TopMostRequested?.Invoke(), "pin");
-        actions.Children.Add(topMostButton);
-        lockButton = Ui.Button("锁定位置和尺寸", () => LockRequested?.Invoke(), "unlock");
-        actions.Children.Add(lockButton);
-        actions.Children.Add(Ui.Button("设置", () => SettingsRequested?.Invoke(), "settings"));
-        header.Children.Add(actions);
-
-        var title = Ui.Heading("待办", NoteTheme.DefaultTextSize + 4);
-        title.VerticalAlignment = VerticalAlignment.Center;
-        var caption = new StackPanel { Orientation = Orientation.Horizontal };
-        dragGrip = Ui.Glyph("grip");
-        dragGrip.Width = 12;
-        dragGrip.VerticalAlignment = VerticalAlignment.Center;
-        dragGrip.Margin = new Thickness(0, 0, 3, 0);
-        caption.Children.Add(dragGrip);
-        caption.Children.Add(title);
-        header.Children.Add(caption);
-        titleBand = new Border { Child = header, BorderThickness = new Thickness(0, 0, 0, 1) };
-        titleBand.SetResourceReference(BackgroundProperty, "HeaderBrush");
-        titleBand.SetResourceReference(BorderBrushProperty, "LineBrush");
-        layout.Children.Add(titleBand);
-        Title = title;
+        HeaderActions.Children.Insert(0, expandAllButton);
+        textNoteButton = Ui.Button("新建文本便签", () => TextNoteRequested?.Invoke(), "file");
+        HeaderActions.Children.Add(textNoteButton);
+        HeaderActions.Children.Add(Ui.Button("设置", () => SettingsRequested?.Invoke(), "settings"));
 
         var taskInput = CreateTaskInput();
         Grid.SetRow(taskInput, 1);
-        layout.Children.Add(taskInput);
+        Layout.Children.Add(taskInput);
 
+        pendingButton = CreateGroupButton("待办", () =>
+        {
+            pendingExpanded = !pendingExpanded;
+            Render();
+        });
+        taskList.Children.Add(pendingButton);
         pending.AutomationName("未完成任务");
         taskList.Children.Add(pending);
-        completedButton = Ui.Button("已完成", () => CompletedRequested?.Invoke());
-        completedButton.HorizontalAlignment = HorizontalAlignment.Left;
-        completedButton.SetResourceReference(Control.ForegroundProperty, "MutedBrush");
-        completedButton.FontSize = 13;
-        completedButton.Margin = new Thickness(0, 3, 0, 0);
+        AddTextNoteGroup();
+        completedButton = CreateGroupButton("已完成", () =>
+        {
+            if (SearchQuery.Length > 0)
+            {
+                searchCompletedExpanded = !CompletedExpanded;
+                Render();
+            }
+            else if (ActiveView == TodoViews.Completed)
+            {
+                completedViewExpanded = !completedViewExpanded;
+                Render();
+            }
+            else
+                CompletedRequested?.Invoke();
+        });
         taskList.Children.Add(completedButton);
         taskList.Children.Add(completed);
         taskScroll = new ScrollViewer
@@ -152,10 +121,10 @@ internal sealed partial class NoteView : Border
         };
         var taskArea = new Grid { Margin = new Thickness(0, 0, 7, 0) };
         taskArea.Children.Add(taskScroll);
-        taskArea.Children.Add(taskDragLayer);
+        taskArea.Children.Add(rowDragLayer);
         Grid.SetRow(taskArea, 2);
-        layout.Children.Add(taskArea);
-        taskReorderTimer.Tick += (_, _) => ScrollTaskDrag();
+        Layout.Children.Add(taskArea);
+        rowReorderTimer.Tick += (_, _) => ScrollRowDrag();
         PreviewMouseDown += (_, args) =>
         {
             if (pendingDetailClick is not { } click)
@@ -187,162 +156,84 @@ internal sealed partial class NoteView : Border
                 return;
             if (args.VerticalChange != 0 || args.ViewportHeightChange != 0)
                 taskList.MinHeight = 0;
-            if (taskDragPreview is not null)
-                ContinueTaskDrag();
+            if (rowDragPreview is not null)
+                ContinueRowDrag();
         };
 
-        notice.Margin = new Thickness(0, 3, 6, 4);
+        notice.Margin = new Thickness(4, 0, 6, 0);
         notice.TextWrapping = TextWrapping.Wrap;
+        notice.TextTrimming = TextTrimming.CharacterEllipsis;
         notice.Visibility = Visibility.Collapsed;
-        var footer = new DockPanel { LastChildFill = true, MinHeight = 27, Margin = new Thickness(14, 0, 6, 0) };
-        sizeGrip = Ui.Glyph("resize");
-        sizeGrip.VerticalAlignment = VerticalAlignment.Bottom;
-        sizeGrip.Margin = new Thickness(4, 0, 0, 3);
-        sizeGrip.ToolTip = "拖动调整便签大小";
-        DockPanel.SetDock(sizeGrip, Dock.Right);
-        footer.Children.Add(sizeGrip);
+        var footer = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(ResizeGrip, Dock.Right);
+        footer.Children.Add(ResizeGrip);
         var navigation = CreateTaskNavigation();
         DockPanel.SetDock(navigation, Dock.Left);
         footer.Children.Add(navigation);
-        var status = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        taskCount.Margin = new Thickness(4, 0, 0, 0);
+        var status = new Grid { VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true };
         status.Children.Add(taskCount);
         status.Children.Add(notice);
+        notice.IsVisibleChanged += (_, _) => taskCount.Visibility = notice.Visibility == Visibility.Visible
+            ? Visibility.Hidden : Visibility.Visible;
         footer.Children.Add(status);
-        var footerBand = new Border { Child = footer, BorderThickness = new Thickness(0, 1, 0, 0) };
-        footerBand.SetResourceReference(BorderBrushProperty, "LineBrush");
+        var footerBand = MakeFooter(footer);
         Grid.SetRow(footerBand, 3);
-        layout.Children.Add(footerBand);
+        Layout.Children.Add(footerBand);
 
         undoToast = CreateUndoToast();
-        Grid.SetRowSpan(undoToast, layout.RowDefinitions.Count);
-        layout.Children.Add(undoToast);
+        Grid.SetRowSpan(undoToast, Layout.RowDefinitions.Count);
+        Layout.Children.Add(undoToast);
         footerBand.SizeChanged += (_, args) => undoToast.Margin = new Thickness(12, 0, 12, args.NewSize.Height + 6);
         undoTimer.Tick += (_, _) => ShowUndo(null);
-
-        QueryCursor += (_, args) =>
-        {
-            if (!TryGetWindowDrag(args.OriginalSource, Mouse.GetPosition(this), out var edges))
-                return;
-            args.Cursor = edges switch
-            {
-                ResizeEdge.Left or ResizeEdge.Right => Cursors.SizeWE,
-                ResizeEdge.Top or ResizeEdge.Bottom => Cursors.SizeNS,
-                ResizeEdge.TopLeft or ResizeEdge.BottomRight => Cursors.SizeNWSE,
-                ResizeEdge.TopRight or ResizeEdge.BottomLeft => Cursors.SizeNESW,
-                _ => Cursors.SizeAll
-            };
-            args.Handled = true;
-        };
     }
 
-    private TextBlock Title { get; }
+    public void SetTextNoteShortcut(string? shortcut) => textNoteButton.ToolTip = shortcut is null
+        ? "新建文本便签" : $"新建文本便签 ({shortcut})";
+
+    private static Button CreateGroupButton(string title, Action toggle)
+    {
+        var button = Ui.Button(title, toggle);
+        button.HorizontalAlignment = HorizontalAlignment.Left;
+        button.SetResourceReference(Control.ForegroundProperty, "MutedBrush");
+        button.FontSize = 13;
+        button.Margin = new Thickness(0, 3, 0, 0);
+        return button;
+    }
+
+    private static void LabelGroup(Button button, string title, int count, bool expanded)
+    {
+        string label = $"{title} {count}";
+        button.Content = (expanded ? "⌄" : "›") + "  " + label;
+        button.AutomationName((expanded ? "折叠" : "展开") + label);
+    }
+
+    private bool PendingExpanded => pendingExpanded || ActiveView == TodoViews.Trash && SearchQuery.Length == 0;
+    private bool CompletedExpanded => SearchQuery.Length > 0 ? searchCompletedExpanded ?? true
+        : ActiveView == TodoViews.Completed ? completedViewExpanded : settings.ShowCompleted;
+
+    public void ExpandCompletedView()
+    {
+        if (completedViewExpanded)
+            return;
+        completedViewExpanded = true;
+        Render();
+    }
 
     public void Apply(NotePreferences preferences)
     {
         var previous = settings;
         settings = preferences;
         NoteTheme theme = preferences.Theme;
-        if (!initialized || theme.Scale != previous.Theme.Scale || theme.Radius != previous.Theme.Radius)
-        {
-            double scale = theme.Scale / 100.0;
-            layout.LayoutTransform = new ScaleTransform(scale, scale);
-            shadow.CornerRadius = card.CornerRadius = new CornerRadius(theme.Radius);
-            double innerRadius = Math.Max(0, theme.Radius - 1) / scale;
-            titleBand.CornerRadius = new CornerRadius(innerRadius, innerRadius, 0, 0);
-        }
-        if (!initialized || theme.Font != previous.Theme.Font)
-            TextElement.SetFontFamily(this, Ui.Resolve(theme.Font));
-        if (!initialized || theme.Size != previous.Theme.Size)
-        {
-            TextElement.SetFontSize(this, theme.Size);
-            Title.FontSize = theme.Size + 4;
-        }
-        if (!initialized || previous.Locked != settings.Locked)
-        {
-            dragGrip.Visibility = settings.Locked ? Visibility.Hidden : Visibility.Visible;
-            sizeGrip.Visibility = settings.Locked ? Visibility.Collapsed : Visibility.Visible;
-            string label = settings.Locked ? "位置和尺寸已锁定，点击解锁" : "锁定位置和尺寸";
-            lockButton.ToolTip = label;
-            lockButton.AutomationName(label);
-            var icon = Ui.Glyph(settings.Locked ? "lock" : "unlock");
-            icon.IsHitTestVisible = false;
-            lockButton.Content = icon;
-            if (initialized) Ui.FadeDecoration(icon, 0.55, 1);
-            if (settings.Locked)
-                lockButton.SetResourceReference(Control.BackgroundProperty, "TintBrush");
-            else
-                lockButton.Background = Brushes.Transparent;
-        }
-        if (!initialized || previous.Pinned != settings.Pinned)
-        {
-            string label = settings.Pinned ? "已置顶显示，点击取消" : "置顶显示";
-            topMostButton.ToolTip = label;
-            topMostButton.AutomationName(label);
-            if (settings.Pinned)
-                topMostButton.SetResourceReference(Control.BackgroundProperty, "TintBrush");
-            else
-                topMostButton.Background = Brushes.Transparent;
-        }
+        ApplyAppearance(preferences);
+        if (previous.Theme.Size != theme.Size || previous.Theme.Padding != theme.Padding)
+            UpdateTextNoteLayout();
         if (!initialized || previous.ShowCompleted != settings.ShowCompleted || previous.TaskView != settings.TaskView
             || previous.Sort != settings.Sort
             || previous.Theme.Size != theme.Size || previous.Theme.Padding != theme.Padding)
             Render();
         initialized = true;
     }
-
-    private ResizeEdge ResizeEdgesAt(Point point)
-    {
-        double left = ShadowMargin, top = ShadowMargin;
-        double right = ActualWidth - ShadowMargin, bottom = ActualHeight - ShadowMargin;
-        if (point.X < left || point.Y < top || point.X > right || point.Y > bottom)
-            return ResizeEdge.None;
-
-        double gripBand = 25 * settings.Theme.Scale / 100.0;
-        if (point.X >= right - gripBand && point.Y >= bottom - gripBand)
-            return ResizeEdge.BottomRight;
-
-        const double edgeBand = 7;
-        var edges = ResizeEdge.None;
-        if (point.X < left + edgeBand)
-            edges |= ResizeEdge.Left;
-        if (point.X > right - edgeBand)
-            edges |= ResizeEdge.Right;
-        if (point.Y < top + edgeBand)
-            edges |= ResizeEdge.Top;
-        if (point.Y > bottom - edgeBand)
-            edges |= ResizeEdge.Bottom;
-        return edges;
-    }
-
-    public bool TryGetWindowDrag(object? origin, Point point, out ResizeEdge edges)
-    {
-        edges = ResizeEdge.None;
-        if (IsLocked)
-            return false;
-        bool inTitleBar = false;
-        var element = origin as DependencyObject;
-        while (element is not null)
-        {
-            if (element is ButtonBase or TextBoxBase or RangeBase or Thumb or ComboBox or DatePicker)
-                return false;
-            if (element == titleBand)
-                inTitleBar = true;
-            if (element == card)
-            {
-                edges = ResizeEdgesAt(point);
-                return edges != ResizeEdge.None || inTitleBar;
-            }
-            element = InputParent(element);
-        }
-        return false;
-    }
-
-    private static DependencyObject? InputParent(DependencyObject element) => element switch
-    {
-        Visual visual => VisualTreeHelper.GetParent(visual),
-        FrameworkContentElement content => content.Parent,
-        _ => null
-    };
 
     public void UpdateTasks(TodoSnapshot next)
     {
@@ -397,7 +288,7 @@ internal sealed partial class NoteView : Border
         RefreshDeferredRows();
     }
 
-    public void ShowNotice(string? message)
+    public override void ShowNotice(string? message)
     {
         if (message is null)
         {
@@ -407,12 +298,13 @@ internal sealed partial class NoteView : Border
         }
         bool wasHidden = notice.Visibility != Visibility.Visible;
         notice.Text = message;
+        notice.ToolTip = message;
         notice.Visibility = Visibility.Visible;
         if (wasHidden)
             Ui.Fade(notice, 0, 1, 160);
     }
 
-    public void ClearNotice(string message)
+    public override void ClearNotice(string message)
     {
         if (notice.Text == message)
             ShowNotice(null);
@@ -438,7 +330,7 @@ internal sealed partial class NoteView : Border
                 (Style)Application.Current.FindResource("SoftTaskRow"));
         taskList.MinHeight = 0;
         detailKeys.Clear();
-        ClearTaskDrag();
+        ClearRowDrag();
         SetAttachmentHover(null);
         Ui.DismissToolTip(taskScroll);
         taskRows.Clear();
@@ -449,7 +341,10 @@ internal sealed partial class NoteView : Border
 
         string query = SearchQuery;
         string view = ActiveView;
-        if (view == TodoViews.Trash && query.Length == 0)
+        bool trash = view == TodoViews.Trash && query.Length == 0;
+        pendingButton.Visibility = completedButton.Visibility = trash ? Visibility.Collapsed : Visibility.Visible;
+        UpdateTextNoteDisclosure();
+        if (trash)
         {
             RenderTrash();
             UpdateExpandAllButton();
@@ -460,24 +355,21 @@ internal sealed partial class NoteView : Border
         var visible = VisibleTasks();
         var remaining = visible.Where(item => !item.Done).ToArray();
         var finished = visible.Where(item => item.Done).ToArray();
-        bool showFinished = settings.ShowCompleted || (query.Length > 0) || view == TodoViews.Completed;
-
         taskCount.Text = query.Length > 0 || view == TodoViews.Completed ? $"{visible.Length} 项" : $"{remaining.Length} 项";
         taskCount.Visibility = Visibility.Visible;
-        if (visible.Length == 0)
+        LabelGroup(pendingButton, "待办", remaining.Length, pendingExpanded);
+        if (pendingExpanded && remaining.Length == 0)
         {
-            var empty = Ui.Text(query.Length == 0 ? "这里还没有任务" : "没有找到匹配的任务", 14, "MutedBrush");
+            var empty = Ui.Text(query.Length == 0 ? "暂无待办" : "没有匹配的待办", 13, "MutedBrush");
             empty.Margin = new Thickness(6, 12, 6, 10);
             pending.Children.Add(empty);
         }
-        foreach (var item in remaining)
-            pending.Children.Add(MakeRow(item));
+        if (pendingExpanded)
+            foreach (var item in remaining)
+                pending.Children.Add(MakeRow(item));
 
-        completedButton.Visibility = finished.Length == 0 || query.Length > 0 || view == TodoViews.Completed
-            ? Visibility.Collapsed : Visibility.Visible;
-        completedButton.Content = (settings.ShowCompleted ? "⌄" : "›") + "  已完成 " + finished.Length;
-        AutomationProperties.SetName(completedButton, (settings.ShowCompleted ? "折叠" : "展开") + "已完成 " + finished.Length);
-        if (showFinished)
+        LabelGroup(completedButton, "已完成", finished.Length, CompletedExpanded);
+        if (CompletedExpanded)
         {
             // 展开“已完成”时只铺最近 200 条，避免几千条归档任务拖慢每次刷新。
             var recent = query.Length > 0 || view == TodoViews.Completed || finished.Length <= CompletedRowLimit
@@ -490,6 +382,12 @@ internal sealed partial class NoteView : Border
                 var hint = Ui.Text("仅显示最近 " + CompletedRowLimit + " 条已完成，共 " + finished.Length + " 条。", 11, "MutedBrush");
                 hint.Margin = new Thickness(6, 2, 6, 6);
                 completed.Children.Add(hint);
+            }
+            if (finished.Length == 0)
+            {
+                var empty = Ui.Text(query.Length == 0 ? "暂无已完成待办" : "没有匹配的已完成待办", 13, "MutedBrush");
+                empty.Margin = new Thickness(6, 4, 6, 7);
+                completed.Children.Add(empty);
             }
         }
         UpdateExpandAllButton();
@@ -508,17 +406,21 @@ internal sealed partial class NoteView : Border
         target.Focus();
     }
 
-    private FrameworkElement MakeRow(TodoItem item)
+    private Thickness RowHeaderMargin => new(0, settings.Theme.Padding, 0, settings.Theme.Padding);
+
+    private Grid CreateRowHeader()
     {
-        var grid = new Grid { MinHeight = 30, Margin = new Thickness(0, settings.Theme.Padding, 0, settings.Theme.Padding) };
-        grid.ColumnDefinitions.Add(new() { Width = new GridLength(22) });
-        grid.ColumnDefinitions.Add(new() { Width = new GridLength(28) });
+        var grid = new Grid { MinHeight = RowHeaderHeight, Margin = RowHeaderMargin };
+        grid.ColumnDefinitions.Add(new() { Width = new GridLength(RowHandleWidth) });
+        grid.ColumnDefinitions.Add(new() { Width = new GridLength(RowIconWidth) });
         grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        return grid;
+    }
 
-        var handle = CanReorder ? CreateTaskHandle(item) : null;
-        if (handle is not null)
-            grid.Children.Add(handle);
+    private FrameworkElement MakeRow(TodoItem item)
+    {
+        var grid = CreateRowHeader();
         var check = new CheckBox { Style = rowStyles!.Value.Check,
             IsChecked = selecting ? selected.Contains(item) : item.Done };
         AutomationProperties.SetName(check, (selecting ? "选择 " : item.Done ? "取消完成 " : "完成 ") + item.Title);
@@ -531,17 +433,14 @@ internal sealed partial class NoteView : Border
                 args.Handled = true;
                 MoveRowFocus(item, args.Key == Key.Up ? -1 : 1);
             }
-            else if (args.Key == Key.Delete && !selecting)
-            {
-                args.Handled = true;
-                DeleteRequested?.Invoke(item);
-            }
+            else
+                HandleTaskRowShortcut(item, args);
         };
         Grid.SetColumn(check, 1);
         grid.Children.Add(check);
 
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var heading = new DetailHeading(item) { Padding = new Thickness(4, 0, 2, 0), Child = text };
+        var heading = new DetailHeading(item) { Padding = RowTitlePadding, Child = text };
         Grid.SetColumn(heading, 2);
         grid.Children.Add(heading);
         var title = Ui.Text(item.Title, settings.Theme.Size, item.Done ? "MutedBrush" : "InkBrush");
@@ -615,11 +514,18 @@ internal sealed partial class NoteView : Border
         row.SetResourceReference(BorderBrushProperty, "LineBrush");
         if (!selecting)
         {
-            row.ContextMenu = CreateMenu();
-            row.ContextMenu.MaxWidth = 276;
-            row.ContextMenuOpening += (_, _) => PopulateItemMenu(row.ContextMenu, item);
+            var menu = CreateMenu();
+            menu.MaxWidth = 276;
+            row.ContextMenu = menu;
+            row.ContextMenuOpening += (_, _) => PopulateItemMenu(menu, item);
+            menu.KeyDown += (_, args) => HandleTaskRowShortcut(item, args, menu);
         }
         EnableAttachmentDrop(row, item, attachmentTarget);
+        var handle = CanReorder
+            ? CreateRowHandle(item.Title, row, item.Done ? completed : pending, move => MoveTask(item, move))
+            : null;
+        if (handle is not null)
+            grid.Children.Insert(0, handle);
         taskRows.Add(item, new TaskRow(row, handle, feedback, check));
         rowOrder.Add(item);
         if (SearchQuery.Length == 0 && item.Details.Id is { } id && enteringRows.Remove(id))
@@ -630,7 +536,7 @@ internal sealed partial class NoteView : Border
         return row;
     }
 
-    // 复选框上的上下键在行之间移动，Delete 把当前任务移到回收站。
+    // 复选框上的上下键在行之间移动。
     private void MoveRowFocus(TodoItem item, int delta)
     {
         int index = rowOrder.IndexOf(item);
@@ -823,6 +729,7 @@ internal sealed partial class NoteView : Border
         var menu = CreateMenu();
         menu.MaxWidth = 276;
         box.ContextMenu = menu;
+        menu.KeyDown += (_, args) => HandleTaskRowShortcut(item, args, menu);
         box.ContextMenuOpening += (_, _) =>
         {
             PopulateItemMenu(menu, item);

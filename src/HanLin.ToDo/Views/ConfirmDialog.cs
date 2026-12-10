@@ -217,9 +217,10 @@ internal sealed class ConfirmDialog : Window
     }
 
     // 返回确认结果和勾选状态；owner 不可见时退回屏幕居中。
-    public static ConfirmChoice Ask(Window? owner, string title, string message, string confirmLabel = "移除", string? checkLabel = null)
+    public static ConfirmChoice Ask(Window? owner, string title, string message, string confirmLabel = "移除",
+        string? checkLabel = null, bool topmost = false)
     {
-        var dialog = new ConfirmDialog(title, message, confirmLabel, checkLabel);
+        var dialog = new ConfirmDialog(title, message, confirmLabel, checkLabel) { Topmost = topmost };
         Center(dialog, owner);
         bool confirmed = dialog.ShowDialog() == true;
         return new ConfirmChoice(confirmed, confirmed && dialog.deleteCopy?.IsChecked == true);

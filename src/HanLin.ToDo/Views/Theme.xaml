@@ -182,6 +182,24 @@
       </Trigger>
     </Style.Triggers>
   </Style>
+  <Style x:Key="SoftTextNoteOpen" TargetType="Button">
+    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="Button">
+          <Grid Background="Transparent">
+            <ContentPresenter VerticalAlignment="Center"/>
+            <Border x:Name="FocusRing" CornerRadius="5" BorderThickness="1" IsHitTestVisible="False"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="FocusRing" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <Style x:Key="SoftTaskHandle" TargetType="Thumb">
     <Setter Property="Width" Value="21"/>
     <Setter Property="Height" Value="30"/>
@@ -423,6 +441,59 @@
                        Value="{TemplateBinding VerticalOffset}"
                        Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"/>
           </Grid>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <Style x:Key="TextNoteCaption" TargetType="TextBox">
+    <Setter Property="HorizontalAlignment" Value="Left"/>
+    <Setter Property="VerticalAlignment" Value="Center"/>
+    <Setter Property="Padding" Value="0"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="HorizontalScrollBarVisibility" Value="Hidden"/>
+    <Setter Property="VerticalScrollBarVisibility" Value="Disabled"/>
+    <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}"/>
+    <Setter Property="SelectionOpacity" Value="0.35"/>
+    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="TextBox">
+          <Grid Background="Transparent">
+            <Border x:Name="EditOutline" Margin="-4,-2" CornerRadius="5" BorderThickness="1"
+                    BorderBrush="{DynamicResource AccentBrush}" Visibility="Hidden" IsHitTestVisible="False"/>
+            <ScrollViewer x:Name="PART_ContentHost" Focusable="False" ClipToBounds="True"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsReadOnly" Value="False">
+              <Setter TargetName="EditOutline" Property="Visibility" Value="Visible"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+    <Style.Triggers>
+      <Trigger Property="IsReadOnly" Value="True">
+        <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+      </Trigger>
+    </Style.Triggers>
+  </Style>
+
+  <Style x:Key="TextNoteEditor" TargetType="RichTextBox">
+    <Setter Property="Background" Value="Transparent"/>
+    <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
+    <Setter Property="CaretBrush" Value="{DynamicResource InkBrush}"/>
+    <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}"/>
+    <Setter Property="SelectionOpacity" Value="0.35"/>
+    <Setter Property="IsInactiveSelectionHighlightEnabled" Value="True"/>
+    <Setter Property="BorderThickness" Value="0"/>
+    <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
+    <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="RichTextBox">
+          <Border Background="{TemplateBinding Background}">
+            <ScrollViewer x:Name="PART_ContentHost" Focusable="False" Style="{StaticResource NoteScroll}"/>
+          </Border>
         </ControlTemplate>
       </Setter.Value>
     </Setter>

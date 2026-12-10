@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -30,6 +32,7 @@ internal sealed partial class NoteView
     private TextBlock viewLabel = null!;
     private readonly DispatcherTimer undoTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     private string? undoId;
+    public long DeleteUndoTime { get; private set; }
     private bool selecting;
     private readonly HashSet<TodoItem> selected = [];
 
@@ -122,6 +125,7 @@ internal sealed partial class NoteView
         };
         searchInput.TextChanged += (_, _) =>
         {
+            searchCompletedExpanded = null;
             searchDelay.Stop();
             searchDelay.Start();
         };
@@ -299,6 +303,11 @@ internal sealed partial class NoteView
         }
         if (AddTask?.Invoke(new TodoDraft(title, due, new())) is not null)
             return;
+        if (!pendingExpanded)
+        {
+            pendingExpanded = true;
+            Render();
+        }
         quickInput.Clear();
         ClearQuickDeadline();
         if (SearchQuery.Length > 0)
@@ -331,8 +340,6 @@ internal sealed partial class NoteView
             quickInput.Focus();
         else if (args.Key == Key.OemComma)
             SettingsRequested?.Invoke();
-        else if (args.Key == Key.Z && args.OriginalSource is not (TextBoxBase or ComboBox or DatePicker) && undoId is not null)
-            UndoDelete();
         else
             return;
         args.Handled = true;
@@ -375,14 +382,42 @@ internal sealed partial class NoteView
     private void PopulateItemMenu(ContextMenu menu, TodoItem item)
     {
         menu.Items.Clear();
-        menu.Items.Add(Menu("编辑待办", () => BeginEdit(item), icon: "pencil"));
-        menu.Items.Add(Menu("复制任务", () => DuplicateRequested?.Invoke(item), icon: "copy"));
+        menu.Items.Add(Menu("编辑待办", () => BeginEdit(item), icon: "pencil", gesture: "F2"));
+        menu.Items.Add(Menu("复制任务", () => DuplicateRequested?.Invoke(item), icon: "copy", gesture: "Ctrl+D"));
         menu.Items.Add(MenuDivider());
         AddAttachmentMenuItems(menu, item);
         menu.Items.Add(MenuDivider());
-        var remove = Menu("移到回收站", () => DeleteRequested?.Invoke(item), icon: "trash");
+        var remove = Menu("移到回收站", () => DeleteRequested?.Invoke(item), icon: "trash", gesture: "Delete");
         remove.SetResourceReference(Control.ForegroundProperty, "OverdueBrush");
         menu.Items.Add(remove);
+    }
+
+    private void HandleTaskRowShortcut(TodoItem item, KeyEventArgs args, ContextMenu? menu = null)
+    {
+        if (selecting || !taskRows.TryGetValue(item, out var row))
+            return;
+        Action? action = (args.Key, args.KeyboardDevice.Modifiers) switch
+        {
+            (Key.Delete, ModifierKeys.None) => () => DeleteRequested?.Invoke(item),
+            (Key.F2, ModifierKeys.None) => () => BeginEdit(item),
+            (Key.D, ModifierKeys.Control) => () => DuplicateRequested?.Invoke(item),
+            _ => null
+        };
+        if (action is not null)
+            RunRowShortcut(args, row.Check, action, menu);
+    }
+
+    private static void RunRowShortcut(KeyEventArgs args, Control rowControl, Action action, ContextMenu? menu)
+    {
+        args.Handled = true;
+        if (args.IsRepeat || !rowControl.IsLoaded || !rowControl.IsVisible)
+            return;
+        if (menu is not null)
+        {
+            menu.IsOpen = false;
+            rowControl.Focus();
+        }
+        action();
     }
 
     private Border CreateUndoToast()
@@ -421,6 +456,7 @@ internal sealed partial class NoteView
     {
         undoTimer.Stop();
         undoId = id;
+        DeleteUndoTime = id is null ? 0 : Stopwatch.GetTimestamp();
         if (id is null)
         {
             if (undoToast.Visibility == Visibility.Visible)
@@ -438,14 +474,13 @@ internal sealed partial class NoteView
         undoTimer.Start();
     }
 
-    private void UndoDelete()
+    public void UndoDelete()
     {
         if (undoId is { } id) RestoreRequested?.Invoke(id);
     }
 
     private void RenderTrash()
     {
-        completedButton.Visibility = Visibility.Collapsed;
         var trash = snapshot.Catalog.Deleted;
         taskCount.Text = $"{trash.Length} 项";
         // 条目按删除时间从新到旧排列，只铺最近的一批，避免一年积累的回收站拖慢渲染。
@@ -509,7 +544,7 @@ internal sealed partial class NoteView
         menu.Items.Add(Menu("选择当前可见的任务", () =>
         {
             foreach (var item in VisibleTasks())
-                if (!item.Done || settings.ShowCompleted || ActiveView == TodoViews.Completed || SearchQuery.Length > 0)
+                if (item.Done ? CompletedExpanded : PendingExpanded)
                     selected.Add(item);
             Render();
         }));
@@ -571,11 +606,17 @@ internal sealed partial class NoteView
         return item;
     }
 
-    private static MenuItem Menu(string label, Action action, bool check = false, string? icon = null)
+    private static MenuItem Menu(string label, Action action, bool check = false, string? icon = null,
+        string gesture = "")
     {
         var item = MenuBranch(label, icon);
         item.IsCheckable = check;
         item.IsChecked = check;
+        if (gesture.Length > 0)
+        {
+            item.InputGestureText = gesture;
+            AutomationProperties.SetAcceleratorKey(item, gesture);
+        }
         item.Click += (_, _) => action();
         return item;
     }
