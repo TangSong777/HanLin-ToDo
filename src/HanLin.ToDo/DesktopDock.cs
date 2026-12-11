@@ -12,8 +12,9 @@ internal static class DesktopDock
     public readonly record struct Join(IntPtr First, IntPtr Last, bool AlongX, int At, int From, int To);
     // A null moving handle represents the proportional resize of the entire group.
     public readonly record struct SizeGuide(IntPtr? Moving, IntPtr Reference, ResizeEdge Edges, DesktopSnap.SizeMatch Size);
+    // The other rounding of an odd split can show a guide without creating a second magnetic stop.
     internal readonly record struct SizeStop(int Delta, SizeGuide Guide,
-        Rectangle? ReferenceCard = null, IntPtr? Companion = null);
+        Rectangle? ReferenceCard = null, IntPtr? Companion = null, int? AlternateDelta = null);
 
     public sealed class Group(Pane[] panes, Join[] joins)
     {
@@ -216,13 +217,13 @@ internal static class DesktopDock
                 var last = Panes.First(member => member.Handle == join.Last);
                 int start = Near(first.Card, alongX);
                 int span = Far(last.Card, alongX) - start;
-                int firstSize = DesktopSnap.HalfSize(span);
-                int delta = start + firstSize - at;
+                int delta = start + DesktopSnap.HalfSize(span) - at;
+                int? alternate = span % 2 != 0 ? delta - 1 : null;
                 // A minimum size can leave only the other rounding of an odd split reachable.
-                if (delta > maximum && span % 2 != 0)
+                if (delta > maximum && alternate is int reachable)
                 {
-                    firstSize--;
-                    delta--;
+                    delta = reachable;
+                    alternate = null;
                 }
                 if (delta < minimum || delta > maximum)
                     continue;
@@ -230,14 +231,15 @@ internal static class DesktopDock
                 var moving = leading ? last.Handle : first.Handle;
                 var partner = leading ? first.Handle : last.Handle;
                 var edges = SizeEdges(alongX);
-                sizeStops.Add(new SizeStop(delta, new SizeGuide(moving, partner, edges, DesktopSnap.SizeMatch.Equal)));
+                sizeStops.Add(new SizeStop(delta, new SizeGuide(moving, partner, edges, DesktopSnap.SizeMatch.Equal),
+                    AlternateDelta: alternate));
 
                 // Compare the total span so an odd-pixel split uses one stop from either side.
                 foreach (var reference in stationary)
                 {
                     if (Span(reference.Card, alongX) == span)
                         sizeStops.Add(new SizeStop(delta, new SizeGuide(moving, reference.Handle, edges, DesktopSnap.SizeMatch.Half),
-                            reference.Card, partner));
+                            reference.Card, partner, alternate));
                 }
             }
             // A local seam ignores the neighboring segments' own dividers. Its size
@@ -305,19 +307,23 @@ internal static class DesktopDock
         bool alongX, bool leading, int direction, bool includeHalf = true)
     {
         int targetSize = Span(reference.Card, alongX);
+        int currentSize = Span(card, alongX);
+        int sign = direction * (leading ? -1 : 1);
         Consider(targetSize, DesktopSnap.SizeMatch.Equal);
         if (includeHalf)
-            Consider(DesktopSnap.HalfSize(targetSize), DesktopSnap.SizeMatch.Half);
+            Consider(DesktopSnap.HalfSize(targetSize), DesktopSnap.SizeMatch.Half,
+                targetSize % 2 != 0 ? targetSize / 2 : null);
 
-        void Consider(int size, DesktopSnap.SizeMatch match)
+        void Consider(int size, DesktopSnap.SizeMatch match, int? alternate = null)
         {
-            int delta = direction * (leading ? -1 : 1) * (size - Span(card, alongX));
-            stops.Add(new SizeStop(delta, new SizeGuide(moving, reference.Handle, SizeEdges(alongX), match), reference.Card));
+            stops.Add(new SizeStop(sign * (size - currentSize),
+                new SizeGuide(moving, reference.Handle, SizeEdges(alongX), match), reference.Card,
+                AlternateDelta: alternate is int rounded ? sign * (rounded - currentSize) : null));
         }
     }
 
     internal sealed class AxisDrag(int minimum, int maximum, Func<Pane, int, int, int> map, int direction,
-        int[] aligned, int snapDistance, SizeStop[] sizes)
+        HashSet<int> aligned, int snapDistance, SizeStop[] sizes)
     {
         private int? heldAlignment;
         public int Minimum => minimum;
@@ -328,15 +334,19 @@ internal static class DesktopDock
         {
             if (minimum >= 0 && maximum <= 0)
                 return null;
-            var sizeStops = sizes.Where(stop => stop.Delta >= minimum && stop.Delta <= maximum).ToArray();
-            var stops = aligned.Where(position => position >= minimum && position <= maximum).Distinct().ToArray();
+            var sizeStops = sizes.Where(stop => InRange(stop.Delta) ||
+                stop.AlternateDelta is int alternate && InRange(alternate)).ToArray();
+            var stops = aligned.Where(InRange).ToHashSet();
             return new AxisDrag(Math.Min(0, minimum), Math.Max(0, maximum), map, direction, stops, snapDistance, sizeStops);
+
+            bool InRange(int delta) => delta >= minimum && delta <= maximum;
         }
 
         public void AddSizeGuides(int delta, int other, Resize resize, bool horizontally, List<SizeGuide> guides)
         {
             foreach (var size in sizes)
-                if (size.Delta == delta && resize.HasNearbyReference(size, other, horizontally, snapDistance))
+                if ((size.Delta == delta || size.AlternateDelta == delta) &&
+                    resize.HasNearbyReference(size, delta, other, horizontally, snapDistance))
                     guides.Add(size.Guide);
         }
 
@@ -353,12 +363,12 @@ internal static class DesktopDock
             var (low, high) = range ?? (minimum, maximum);
             if (heldAlignment is int held && held >= low && held <= high &&
                 Math.Abs(position - held) <= DesktopSnap.ReleaseDistance(snapDistance) &&
-                IsAlignment(held, other, resize, horizontally, includeSizes))
+                IsAlignment(held, other, resize, horizontally, includeSizes, range))
                 return held;
 
             int clamped = Math.Clamp(position, low, high);
             // A collision can keep the edge on the snap line past the pointer's release distance.
-            if (position != clamped && IsAlignment(clamped, other, resize, horizontally, includeSizes))
+            if (position != clamped && IsAlignment(clamped, other, resize, horizontally, includeSizes, range))
                 return clamped;
 
             int distance = snapDistance + 1;
@@ -377,7 +387,8 @@ internal static class DesktopDock
                 {
                     int offset = Math.Abs(position - size.Delta);
                     if (size.Delta < low || size.Delta > high || offset >= distance ||
-                        !resize.HasNearbyReference(size, other, horizontally, snapDistance))
+                        DesktopSnap.HasAdjacentEdge(aligned, size.Delta, low, high) ||
+                        !resize.HasNearbyReference(size, size.Delta, other, horizontally, snapDistance))
                         continue;
                     best = size.Delta;
                     distance = offset;
@@ -386,19 +397,22 @@ internal static class DesktopDock
             return best;
         }
 
-        public bool IsAlignment(int delta, int other, Resize resize, bool horizontally, bool includeSizes = true)
+        public bool IsAlignment(int delta, int other, Resize resize, bool horizontally, bool includeSizes = true,
+            (int Minimum, int Maximum)? range = null)
         {
-            if (Array.IndexOf(aligned, delta) >= 0)
+            if (aligned.Contains(delta))
                 return true;
-            if (includeSizes)
-                foreach (var size in sizes)
-                    if (size.Delta == delta && resize.HasNearbyReference(size, other, horizontally, snapDistance))
-                        return true;
+            var (low, high) = range ?? (minimum, maximum);
+            if (!includeSizes || DesktopSnap.HasAdjacentEdge(aligned, delta, low, high))
+                return false;
+            foreach (var size in sizes)
+                if (size.Delta == delta && resize.HasNearbyReference(size, delta, other, horizontally, snapDistance))
+                    return true;
             return false;
         }
 
-        public void HoldAlignment(int delta, int other, Resize resize, bool horizontally) =>
-            heldAlignment = IsAlignment(delta, other, resize, horizontally) ? delta : null;
+        public void HoldAlignment(int delta, int other, Resize resize, bool horizontally, (int Minimum, int Maximum)? range) =>
+            heldAlignment = IsAlignment(delta, other, resize, horizontally, range: range) ? delta : null;
 
         public int At(Pane pane, int coordinate, int delta) => map(pane, coordinate, delta);
     }
@@ -447,7 +461,7 @@ internal static class DesktopDock
             if (horizontal && y != rawY)
             {
                 int revisedX = across!.Snap(dx, xLimit, y, this, horizontally: true);
-                if (revisedX != x && !down!.IsAlignment(y, revisedX, this, horizontally: false))
+                if (revisedX != x && !down!.IsAlignment(y, revisedX, this, horizontally: false, range: yLimit))
                 {
                     // Two size stops can conflict at the limit of their reference ranges.
                     // Prefer the vertical comparison with a compatible horizontal edge.
@@ -504,17 +518,17 @@ internal static class DesktopDock
         private void RecordDelta(int x, int y)
         {
             appliedDelta = (x, y);
-            across?.HoldAlignment(x, y, this, horizontally: true);
-            down?.HoldAlignment(y, x, this, horizontally: false);
+            across?.HoldAlignment(x, y, this, horizontally: true, range: y == 0 ? horizontalRange : null);
+            down?.HoldAlignment(y, x, this, horizontally: false, range: x == 0 ? verticalRange : null);
         }
 
-        internal bool HasNearbyReference(SizeStop stop, int other, bool horizontally, int snapDistance)
+        internal bool HasNearbyReference(SizeStop stop, int delta, int other, bool horizontally, int snapDistance)
         {
             if (stop.ReferenceCard is not { } reference)
                 return true;
 
-            int x = horizontally ? stop.Delta : other;
-            int y = horizontally ? other : stop.Delta;
+            int x = horizontally ? delta : other;
+            int y = horizontally ? other : delta;
             if (members.TryGetValue(stop.Guide.Reference, out var member))
                 reference = PaneBoundsAt(member, x, y);
 

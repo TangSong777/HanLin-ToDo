@@ -19,6 +19,7 @@ internal sealed partial class DesktopSurface : IDisposable
     private readonly DesktopNoteView view;
     private readonly DesktopResizeViewport viewport;
     private readonly Func<IReadOnlyList<PlacementUpdate>, bool> savePlacements;
+    private readonly Func<IntPtr, bool>? displayChangePending;
     private string caption;
     private readonly DispatcherTimer dragTimer;
     private NotePreferences preferences;
@@ -47,15 +48,17 @@ internal sealed partial class DesktopSurface : IDisposable
     private bool disposed;
 
     public event Action? CloseRequested;
+    public NotePlacement? DisplayPlacement { get; private set; }
 
     public DesktopSurface(DesktopNoteView view, NotePreferences preferences, Func<IReadOnlyList<PlacementUpdate>, bool> savePlacements,
         Guid? textNoteId = null,
-        string caption = "HanLin-ToDo Desktop")
+        string caption = "HanLin-ToDo Desktop", Func<IntPtr, bool>? displayChangePending = null)
     {
         this.view = view;
         viewport = new DesktopResizeViewport { Child = view };
         this.preferences = preferences;
         this.savePlacements = savePlacements;
+        this.displayChangePending = displayChangePending;
         TextNoteId = textNoteId;
         this.caption = caption;
         Apply(preferences);
@@ -116,7 +119,9 @@ internal sealed partial class DesktopSurface : IDisposable
         bool dockChanged = next.Locked != preferences.Locked || next.Theme != preferences.Theme;
         preferences = next;
         position = next.Left is int left && next.Top is int top ? new Point(left, top) : null;
-        if (!dragging && !committingPlacement && !IsLinkedDragMember)
+        if (committingPlacement && position is not null)
+            DisplayPlacement = NotePlacement.From(next);
+        else if (!dragging && !IsLinkedDragMember && displayChangePending?.Invoke(source?.Handle ?? IntPtr.Zero) != true)
             PositionWindow(position);
         if (dockChanged && registeredHandle != IntPtr.Zero)
             QueueDockRefresh();
@@ -208,16 +213,6 @@ internal sealed partial class DesktopSurface : IDisposable
             Native.SetWindowText(host.Handle, caption);
     }
 
-    public void Reposition()
-    {
-        if (!dragging && !IsLinkedDragMember)
-        {
-            PositionWindow(position);
-            if (registeredHandle != IntPtr.Zero)
-                QueueDockRefresh(alignSeams: true);
-        }
-    }
-
     private void UpdateCursorForShift(KeyEventArgs args)
     {
         if (!dragging && !args.IsRepeat && args.Key is Key.LeftShift or Key.RightShift)
@@ -291,6 +286,8 @@ internal sealed partial class DesktopSurface : IDisposable
         }
         source.DpiChanged += (_, _) => view.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
         {
+            if (displayChangePending?.Invoke(source?.Handle ?? IntPtr.Zero) == true)
+                return;
             if (!dragging && !IsLinkedDragMember)
                 PositionWindow(position);
             else if (source is { IsDisposed: false } host &&
@@ -336,6 +333,10 @@ internal sealed partial class DesktopSurface : IDisposable
             PlaceDisplayedWindow(window, moved, content, compact: true,
                 reservedHost: hidden ? ReserveLayerSpace(content, area, newScale) : null);
         }
+        if (TryGetDisplayedBounds(out var final))
+            DisplayPlacement = NotePlacement.FromBounds(
+                Rectangle.FromLTRB(final.Left, final.Top, final.Right, final.Bottom),
+                (int)Math.Round(96 * WindowScale(window)), theme.Scale);
     }
 
     private static Native.Rect BoundsInWorkArea(NoteTheme theme, Point? target, Rectangle area, double scale,
@@ -821,7 +822,7 @@ internal sealed partial class DesktopSurface : IDisposable
         QueueDockRefresh();
     }
 
-    private static int ShadowPixels(double scale) => (int)Math.Round(DesktopNoteView.ShadowMargin * scale);
+    internal static int ShadowPixels(double scale) => (int)Math.Round(DesktopNoteView.ShadowMargin * scale);
 
     private static Rectangle CardBounds(Native.Rect bounds, int shadow) =>
         Rectangle.FromLTRB(bounds.Left + shadow, bounds.Top + shadow, bounds.Right - shadow, bounds.Bottom - shadow);
@@ -832,10 +833,10 @@ internal sealed partial class DesktopSurface : IDisposable
         return dpi > 0 ? dpi / 96.0 : 1;
     }
 
-    private static int ToPixels(int cardUnits, double scale) =>
+    internal static int ToPixels(int cardUnits, double scale) =>
         (int)Math.Round((cardUnits + 2 * DesktopNoteView.ShadowMargin) * scale);
 
-    private static int ToCardUnits(int pixels, double scale) =>
+    internal static int ToCardUnits(int pixels, double scale) =>
         (int)Math.Round(pixels / scale) - 2 * DesktopNoteView.ShadowMargin;
 
     private void ResetHost()

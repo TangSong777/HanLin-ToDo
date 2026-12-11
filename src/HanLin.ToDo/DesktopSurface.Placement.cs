@@ -107,10 +107,51 @@ internal sealed partial class DesktopSurface
         redoPlacements.Clear();
     }
 
-    public static void ClearPlacementHistory()
+    public static void ResetDisplayGestures()
     {
+        sweepOwner?.EndDockSelection(cancel: true);
+        if (activeWindowDrag is { } drag)
+        {
+            // The previous monitor may already be gone. Restore from the cached
+            // layout instead of moving native windows back to that monitor here.
+            drag.placementAtDragStart = [];
+            drag.EndDrag(cancel: true);
+        }
+        ClearDockSelection();
         undoPlacements.Clear();
         redoPlacements.Clear();
+    }
+
+    public static bool ApplyDisplayPlacements(Action apply, IReadOnlyList<(DesktopSurface Surface, NotePlacement Placement)> placements)
+    {
+        committingPlacement = true;
+        try
+        {
+            apply();
+            var moves = new List<(DesktopSurface Surface, Native.Rect Before, Native.Rect After)>();
+            foreach (var (surface, placement) in placements)
+            {
+                if (!surface.TryGetDisplayedBounds(out var before))
+                    continue;
+                var bounds = placement.BoundsAt(placement.Pixels?.Dpi ?? 96);
+                moves.Add((surface, before, new Native.Rect(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom)));
+            }
+            if (!TryPlaceWindows(moves))
+                return false;
+            foreach (var (surface, _, after) in moves)
+            {
+                if (surface.source is not { IsDisposed: false } host || !Native.GetWindowRect(host.Handle, out var frame))
+                    return false;
+                surface.SetViewportBounds(after, frame, WindowScale(host.Handle));
+            }
+            return moves.All(move => move.Surface.TryGetDisplayedBounds(out var current) && EqualBounds(current, move.After));
+        }
+        finally
+        {
+            committingPlacement = false;
+            dockAlignmentQueued = false;
+            RefreshDockAppearance();
+        }
     }
 
     private void HandleWindowKey(object sender, KeyEventArgs args)

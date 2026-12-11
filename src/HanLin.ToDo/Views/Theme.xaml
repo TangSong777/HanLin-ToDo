@@ -173,6 +173,48 @@
       </Setter.Value>
     </Setter>
   </Style>
+  <Style x:Key="SettingsCheck" TargetType="CheckBox">
+    <Setter Property="MinHeight" Value="32"/>
+    <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
+    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="CheckBox">
+          <Grid Background="Transparent">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="26"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Border x:Name="Box" Width="16" Height="16" CornerRadius="4" BorderThickness="1"
+                    BorderBrush="{DynamicResource CheckBrush}" Background="{DynamicResource SurfaceBrush}"
+                    HorizontalAlignment="Left" VerticalAlignment="Center"/>
+            <Path x:Name="Tick" Opacity="0" Data="M 0 4 L 3 7 L 8 1" Width="8" Height="8" Margin="4,0,0,0"
+                  StrokeThickness="1.35" Stroke="{DynamicResource AccentInkBrush}"
+                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                  HorizontalAlignment="Left" VerticalAlignment="Center"/>
+            <ContentPresenter Grid.Column="1" VerticalAlignment="Center"/>
+          </Grid>
+          <ControlTemplate.Triggers>
+            <Trigger Property="IsChecked" Value="True">
+              <Setter TargetName="Box" Property="Background" Value="{DynamicResource AccentBrush}"/>
+              <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+              <Setter TargetName="Tick" Property="Opacity" Value="1"/>
+            </Trigger>
+            <Trigger Property="IsMouseOver" Value="True">
+              <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+              <Setter TargetName="Box" Property="BorderThickness" Value="2"/>
+              <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource OverdueBrush}"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter Property="Opacity" Value="0.5"/>
+            </Trigger>
+          </ControlTemplate.Triggers>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <Style x:Key="SoftTaskRow" TargetType="Border">
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="BorderThickness" Value="0,0,0,1"/>

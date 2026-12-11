@@ -20,16 +20,20 @@ internal sealed class TextNote
     public Guid Id { get; }
     public bool Visible => state.Visible;
     public string Title => state.Title;
+    public DesktopSurface Surface => desktop;
+    public NotePlacement? DisplayPlacement => desktop.DisplayPlacement ??
+        (preferences.Left is not null && preferences.Top is not null ? NotePlacement.From(preferences) : null);
     public event Action<TextNote>? TitleChanged;
 
     public TextNote(TextNoteStore store, Guid id, TextNoteState initial, NoteTheme theme, NotePlacement? placement,
-        Func<IReadOnlyList<DesktopSurface.PlacementUpdate>, bool> savePlacements)
+        Func<IReadOnlyList<DesktopSurface.PlacementUpdate>, bool> savePlacements, Func<IntPtr, bool>? displayChangePending = null)
     {
         this.store = store;
         Id = id;
         state = placement is null ? initial : initial with
         {
-            Left = placement.Left, Top = placement.Top, Width = placement.Width, Height = placement.Height, Pixels = placement.Pixels
+            Left = placement.Left, Top = placement.Top, Width = placement.Width, Height = placement.Height,
+            Pixels = placement.Pixels, Scale = placement.Scale
         };
         preferences = new NotePreferences
         {
@@ -38,11 +42,11 @@ internal sealed class TextNote
             {
                 Width = state.Width, Height = state.Height,
                 Scale = state.Locked ? state.Scale ?? theme.Scale : theme.Scale
-            }).Normalize()
+            }).Normalize(preserveSize: state.Pixels is not null)
         };
         view = new TextNoteView(state.Title, state.Rtf);
         view.Apply(preferences);
-        desktop = new DesktopSurface(view, preferences, savePlacements, id, WindowCaption);
+        desktop = new DesktopSurface(view, preferences, savePlacements, id, WindowCaption, displayChangePending);
         saveTimer = new DispatcherTimer(DispatcherPriority.Background, view.Dispatcher)
         {
             Interval = TimeSpan.FromMilliseconds(450)
@@ -79,8 +83,6 @@ internal sealed class TextNote
     }
 
     public void RefreshDesktop() => desktop.SetVisible(Visible);
-
-    public void Reposition() => desktop.Reposition();
 
     public void Show(bool focus = true)
     {
@@ -121,14 +123,19 @@ internal sealed class TextNote
         return true;
     }
 
-    public void UpdateTheme(NoteTheme theme) => Apply(preferences with
+    public NotePlacement? PlacementWithTheme(NoteTheme theme) => preferences.Left is null || preferences.Top is null
+        ? null : NotePlacement.From(WithTheme(theme));
+
+    public void UpdateTheme(NoteTheme theme) => Apply(WithTheme(theme));
+
+    private NotePreferences WithTheme(NoteTheme theme) => preferences with
     {
         Theme = (theme with
         {
             Width = preferences.Theme.Width, Height = preferences.Theme.Height,
             Scale = state.Locked ? preferences.Theme.Scale : theme.Scale
-        }).Normalize()
-    });
+        }).Normalize(preserveSize: state.Locked || theme.Scale == preferences.Theme.Scale)
+    };
 
     public bool PrepareForExit(bool recoverFocus = true)
     {
@@ -173,7 +180,8 @@ internal sealed class TextNote
     {
         state = state with
         {
-            Left = placement.Left, Top = placement.Top, Width = placement.Width, Height = placement.Height, Pixels = placement.Pixels
+            Left = placement.Left, Top = placement.Top, Width = placement.Width, Height = placement.Height,
+            Pixels = placement.Pixels, Scale = placement.Scale
         };
         Apply(placement.ApplyTo(preferences));
     }

@@ -16,7 +16,7 @@ internal sealed class ConfirmDialog : Window
     private readonly CheckBox? deleteCopy;
 
     private ConfirmDialog(string title, string message, string confirmLabel, string? checkLabel,
-        string? filename = null, Func<string, string?>? rename = null, bool noticeOnly = false)
+        string? filename = null, Func<string, string?>? rename = null, bool noticeOnly = false, bool fromSettings = false)
     {
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -27,7 +27,7 @@ internal sealed class ConfirmDialog : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Ui.ConfigureText(this);
         Title = title;
-        if (noticeOnly)
+        if (noticeOnly || fromSettings)
             Ui.SetTheme(new NoteTheme(), Resources);
 
         var heading = Ui.Heading(title, 15);
@@ -147,27 +147,40 @@ internal sealed class ConfirmDialog : Window
             stack.Children.Add(checkRow);
         stack.Children.Add(buttons);
 
-        var card = new Border
+        if (fromSettings)
         {
-            CornerRadius = new CornerRadius(12),
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(22, 20, 22, 20),
-            Child = stack,
-            Effect = new DropShadowEffect
+            stack.Margin = new Thickness(20, 4, 20, 14);
+            stack.Children.Remove(heading);
+            var frame = new DockPanel { Width = 388 };
+            var header = SettingsChrome.Header(this, title, () => DialogResult = false);
+            DockPanel.SetDock(header, Dock.Top);
+            frame.Children.Add(header);
+            frame.Children.Add(stack);
+            Content = SettingsChrome.Frame(frame);
+        }
+        else
+        {
+            var card = new Border
             {
-                BlurRadius = 26,
-                ShadowDepth = 6,
-                Direction = 270,
-                Opacity = 0.22,
-                Color = Colors.Black
-            }
-        };
-        card.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
-        card.SetResourceReference(Border.BorderBrushProperty, "EdgeBrush");
-
-        var outer = new Grid { Margin = new Thickness(24) };
-        outer.Children.Add(card);
-        Content = outer;
+                CornerRadius = new CornerRadius(12),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(22, 20, 22, 20),
+                Child = stack,
+                Effect = new DropShadowEffect
+                {
+                    BlurRadius = 26,
+                    ShadowDepth = 6,
+                    Direction = 270,
+                    Opacity = 0.22,
+                    Color = Colors.Black
+                }
+            };
+            card.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
+            card.SetResourceReference(Border.BorderBrushProperty, "EdgeBrush");
+            var outer = new Grid { Margin = new Thickness(24) };
+            outer.Children.Add(card);
+            Content = outer;
+        }
 
         SourceInitialized += (_, _) =>
         {
@@ -178,6 +191,8 @@ internal sealed class ConfirmDialog : Window
             {
                 messageScroll.MaxWidth = Math.Clamp(work.Width * 96.0 / dpi - 100, 160, 340);
                 messageScroll.MaxHeight = Math.Clamp(work.Height * 96.0 / dpi - 210, 48, 260);
+                if (fromSettings && Content is Border { Child: Border { Child: DockPanel frame } })
+                    frame.Width = Math.Min(frame.Width, Math.Max(1, work.Width * 96.0 / dpi - 28));
             }
         };
         ContentRendered += (_, _) => KeepInWorkArea();
@@ -220,7 +235,10 @@ internal sealed class ConfirmDialog : Window
     public static ConfirmChoice Ask(Window? owner, string title, string message, string confirmLabel = "移除",
         string? checkLabel = null, bool topmost = false)
     {
-        var dialog = new ConfirmDialog(title, message, confirmLabel, checkLabel) { Topmost = topmost };
+        var dialog = new ConfirmDialog(title, message, confirmLabel, checkLabel, fromSettings: owner is SettingsWindow)
+        {
+            Topmost = topmost
+        };
         Center(dialog, owner);
         bool confirmed = dialog.ShowDialog() == true;
         return new ConfirmChoice(confirmed, confirmed && dialog.deleteCopy?.IsChecked == true);

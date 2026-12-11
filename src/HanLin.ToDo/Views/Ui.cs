@@ -47,7 +47,8 @@ internal static class Ui
 
     public static FontFamily Resolve(string font) =>
         font == NoteFonts.YueHei ? YueHei.Value ?? new FontFamily(NoteFonts.YaHei) : new FontFamily(font);
-    public static bool MotionEnabled => SystemParameters.ClientAreaAnimation && SystemParameters.UIEffects;
+    public static bool AnimationsEnabled { get; set; } = true;
+    public static bool MotionEnabled => AnimationsEnabled && SystemParameters.ClientAreaAnimation && SystemParameters.UIEffects;
 
     /// <summary>主题每换一次就 +1；缓存下来的样式/画刷据此判断是否失效。</summary>
     public static int ThemeVersion { get; private set; }

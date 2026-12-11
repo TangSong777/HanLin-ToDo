@@ -16,7 +16,6 @@ namespace HanLin.ToDo;
 
 internal sealed class SettingsWindow : Window
 {
-    private readonly StackPanel fields = SectionContent();
     private readonly TextBox accent;
     private readonly TextBox surface;
     private readonly FontPicker font;
@@ -29,6 +28,9 @@ internal sealed class SettingsWindow : Window
     private readonly TextBox height;
     private readonly TextBox workingDirectory;
     private readonly CheckBox startup;
+    private readonly CheckBox showCompleted;
+    private readonly CheckBox animations;
+    private readonly CheckBox defaultPinned;
     private readonly TextBlock sizeLockHint = Ui.Text("解锁便签后可调整尺寸和界面比例。", 12, "MutedBrush");
     private readonly TextBlock message = Ui.Text("", 12, "OverdueBrush");
     private readonly Func<Task<(int Removed, long Bytes, string? Error)>> cleanAttachments;
@@ -37,7 +39,7 @@ internal sealed class SettingsWindow : Window
     private int displayedScale;
 
     public SettingsWindow(NotePreferences preferences, bool startWithWindows, string currentDirectory, string? defaultDirectory,
-        Action openTasks, Action openFolder, Func<NoteTheme, bool, string, string?> save,
+        Action openTasks, Action openFolder, Func<NotePreferences, bool, string, string?> save,
         Func<Task<(int Removed, long Bytes, string? Error)>> cleanAttachments, Forms.Screen screen)
     {
         this.cleanAttachments = cleanAttachments;
@@ -56,26 +58,26 @@ internal sealed class SettingsWindow : Window
         FontFamily = new FontFamily("Microsoft YaHei UI");
         FontSize = 13;
         SetResourceReference(TextElement.ForegroundProperty, "InkBrush");
-        var frame = new DockPanel();
-        var card = new Border { Child = frame, CornerRadius = new(10), BorderThickness = new(1) };
-        card.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
-        card.SetResourceReference(Border.BorderBrushProperty, "EdgeBrush");
-        RenderOptions.SetClearTypeHint(card, ClearTypeHint.Enabled);
-        Content = card;
+        var frame = new DockPanel
+        {
+            Background = SystemParameters.HighContrast ? SystemColors.WindowBrush : Ui.Brush(Ui.ColorFrom("#F4EFEA"))
+        };
+        Content = SettingsChrome.Frame(frame);
         // 点击空白处时释放键盘焦点，避免焦点描线停留在按钮上。
         PreviewMouseDown += (_, e) => FocusCues.ReleaseFocusOnBlank(this, e.OriginalSource);
 
-        var header = CreateHeader();
+        var header = SettingsChrome.Header(this, "设置", Close);
         DockPanel.SetDock(header, Dock.Top);
         frame.Children.Add(header);
         var tabs = new TabControl { Margin = new Thickness(20, 12, 20, 0) };
         tabs.SetResourceReference(StyleProperty, "SettingsTabs");
         tabs.AutomationName("设置分类");
         var general = SectionContent();
+        var appearance = SectionContent();
         var data = SectionContent();
         var about = SectionContent();
         AddSection(tabs, "常规", general);
-        AddSection(tabs, "外观", fields);
+        AddSection(tabs, "外观", appearance);
         AddSection(tabs, "数据", data);
         AddSection(tabs, "关于", about);
         tabs.SizeChanged += (_, args) =>
@@ -85,55 +87,52 @@ internal sealed class SettingsWindow : Window
             foreach (TabItem tab in tabs.Items)
                 tab.Width = tabWidth;
         };
-        var heading = Ui.Heading("尺寸和比例", 16);
-        heading.Margin = new Thickness(0, 0, 0, 7);
-        fields.Children.Add(heading);
-
         displayedWidth = theme.Width;
         displayedHeight = theme.Height;
         displayedScale = theme.Scale;
+        var geometry = SettingsChrome.Group(appearance, "尺寸和比例");
         var dimensions = TwoColumns();
-        width = AddDimension(dimensions, "宽度", theme.Width, 0);
-        height = AddDimension(dimensions, "高度", theme.Height, 2);
-        fields.Children.Add(dimensions);
-        zoom = Scale("界面比例", theme.Scale, NoteTheme.MinimumScale, NoteTheme.MaximumScale, "%", 5);
+        width = AddDimension(dimensions, "宽度（DIP）", theme.Width, 0);
+        height = AddDimension(dimensions, "高度（DIP）", theme.Height, 2);
+        geometry.Children.Add(dimensions);
+        zoom = Scale(geometry, "界面比例", theme.Scale, NoteTheme.MinimumScale, NoteTheme.MaximumScale, "%", 5);
         sizeLockHint.Margin = new Thickness(0, 5, 0, 0);
-        fields.Children.Add(sizeLockHint);
+        sizeLockHint.TextWrapping = TextWrapping.Wrap;
+        geometry.Children.Add(sizeLockHint);
         FollowWindowGeometry(preferences);
 
-        var appearance = Ui.Heading("颜色和文字", 16);
-        appearance.Margin = new Thickness(0, 13, 0, 1);
-        fields.Children.Add(appearance);
-        accent = ColorField("主色", theme.Accent);
-        surface = ColorField("底色", theme.Surface);
+        var colors = SettingsChrome.Group(appearance, "配色");
+        var colorRow = TwoColumns();
+        accent = ColorField(colorRow, "主色", theme.Accent, 0);
+        surface = ColorField(colorRow, "底色", theme.Surface, 2);
+        colors.Children.Add(colorRow);
+        var typography = SettingsChrome.Group(appearance, "字体和间距");
         var typefaces = TwoColumns();
-        typefaces.Margin = new Thickness(0, 7, 0, 0);
         string yueHei = Ui.HasYueHei ? "悦黑体" : "悦黑体（本机未安装）";
         font = AddFont(typefaces, "正文字体", FontIndex(theme.Font), 0, "微软雅黑", "宋体", yueHei);
         titleFont = AddFont(typefaces, "标题字体", TitleIndex(theme.TitleFont), 2, "微软雅黑", "宋体", yueHei);
-        fields.Children.Add(typefaces);
-        size = Scale("正文字号", theme.Size, 13, 22);
-        radius = Scale("圆角", theme.Radius, 0, 24);
-        padding = Scale("行间留白", theme.Padding, 2, 14);
+        typography.Children.Add(typefaces);
+        size = Scale(typography, "正文字号", theme.Size, 13, 22, " px");
+        radius = Scale(typography, "圆角", theme.Radius, 0, 24, " px");
+        padding = Scale(typography, "行间留白", theme.Padding, 2, 14, " px");
 
-        startup = new CheckBox
-        {
-            Content = "登录 Windows 后自动显示便签",
-            IsChecked = startWithWindows,
-            VerticalContentAlignment = VerticalAlignment.Center
-        };
-        startup.SetResourceReference(Control.ForegroundProperty, "InkBrush");
-        general.Children.Add(startup);
+        var desktop = SettingsChrome.Group(general, "桌面和便签");
+        startup = AddCheck(desktop, "登录 Windows 后自动显示便签", startWithWindows);
+        defaultPinned = AddCheck(desktop, "新建文本便签默认置顶", preferences.DefaultTextNotePinned);
+        var display = SettingsChrome.Group(general, "清单显示");
+        showCompleted = AddCheck(display, "在清单中显示已完成待办", preferences.ShowCompleted);
+        animations = AddCheck(display, "启用界面动画", preferences.AnimationsEnabled);
 
-        workingDirectory = AddWorkingDirectory(data, currentDirectory, defaultDirectory);
+        var storage = SettingsChrome.Group(data, "数据文件夹");
+        workingDirectory = AddWorkingDirectory(storage, currentDirectory, defaultDirectory);
         var dataActions = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
         dataActions.Children.Add(Ui.Button("打开数据文件夹", openFolder));
         dataActions.Children.Add(Ui.Button("打开任务文件", openTasks));
         Button? cleanButton = null;
         cleanButton = Ui.Button("清理未引用附件", async () =>
         {
-            if (MessageBox.Show(this, "附件目录里没有被任何任务引用的文件会被移到系统回收站，可以从回收站还原。", "清理未引用附件",
-                    MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
+            if (!ConfirmDialog.Ask(this, "清理未引用附件",
+                    "附件目录里没有被任何任务引用的文件会被移到系统回收站，可以从回收站还原。", "移到回收站").Confirmed)
                 return;
             if (cleanButton is not null)
                 cleanButton.IsEnabled = false;
@@ -160,22 +159,25 @@ internal sealed class SettingsWindow : Window
                     cleanButton.IsEnabled = true;
             }
         });
-        dataActions.Children.Add(cleanButton);
-        data.Children.Add(dataActions);
-        about.Children.Add(Ui.Heading("寒淋待办", 19));
+        storage.Children.Add(dataActions);
+        var maintenance = SettingsChrome.Group(data, "附件维护");
+        cleanButton.HorizontalAlignment = HorizontalAlignment.Left;
+        maintenance.Children.Add(cleanButton);
+        var product = SettingsChrome.Group(about, "寒淋待办");
         string? version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3);
-        about.Children.Add(Ui.Text($"版本 {version}", 13, "MutedBrush"));
-        about.Children.Add(new TextBlock
+        product.Children.Add(Ui.Text($"版本 {version}", 13, "MutedBrush"));
+        var shortcuts = SettingsChrome.Group(about, "快捷键");
+        shortcuts.Children.Add(new TextBlock
         {
-            Text = "Ctrl+Alt+T   新建待办\nCtrl+F   搜索待办\nCtrl+,   打开设置\nCtrl+Z   撤销窗口移动或缩放\nCtrl+Y   重做窗口移动或缩放",
-            Margin = new Thickness(0, 12, 0, 0)
+            Text = "Ctrl+Alt+T   新建待办\nCtrl+Alt+Y   新建文本便签\nCtrl+F   搜索待办\nCtrl+,   打开设置\nCtrl+Z   撤销窗口移动或缩放\nCtrl+Y   重做窗口移动或缩放",
+            TextWrapping = TextWrapping.Wrap, LineHeight = 21
         });
 
         message.TextWrapping = TextWrapping.Wrap;
         message.Visibility = Visibility.Collapsed;
         message.Margin = new Thickness(0, 0, 0, 8);
         message.VerticalAlignment = VerticalAlignment.Center;
-        var buttons = new StackPanel { Margin = new Thickness(20, 12, 20, 14) };
+        var buttons = new StackPanel();
         var saveButtons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = Ui.Button("取消", Close);
         cancel.MinWidth = 84;
@@ -185,9 +187,14 @@ internal sealed class SettingsWindow : Window
         saveButtons.Children.Add(cancel);
         var apply = Ui.Button("保存", () =>
         {
-            if (!TryDimension(width.Text, out int newWidth) || !TryDimension(height.Text, out int newHeight))
+            if (!TryDimension(width.Text, out int newWidth))
             {
-                ShowError("请输入有效的宽度和高度。");
+                ShowFieldError(width, "请输入有效的宽度。");
+                return;
+            }
+            if (!TryDimension(height.Text, out int newHeight))
+            {
+                ShowFieldError(height, "请输入有效的高度。");
                 return;
             }
             var updated = new NoteTheme
@@ -213,22 +220,40 @@ internal sealed class SettingsWindow : Window
                 Height = newHeight,
                 Scale = (int)zoom.Value
             };
-            string? error = !NoteTheme.IsColor(updated.Accent) || !NoteTheme.IsColor(updated.Surface)
-                ? "请输入 # 加六位颜色值，也可以点击色块选择。"
-                : save(updated.Normalize(), startup.IsChecked == true, workingDirectory.Text);
+            if (!NoteTheme.IsColor(updated.Accent) || !NoteTheme.IsColor(updated.Surface))
+            {
+                ShowFieldError(!NoteTheme.IsColor(updated.Accent) ? accent : surface,
+                    "请输入 # 加六位颜色值，也可以点击色块选择。");
+                return;
+            }
+            string? error = save(preferences with
+            {
+                Theme = updated.Normalize(), ShowCompleted = showCompleted.IsChecked == true,
+                AnimationsEnabled = animations.IsChecked == true, DefaultTextNotePinned = defaultPinned.IsChecked == true
+            }, startup.IsChecked == true, workingDirectory.Text);
             if (error is null)
                 Close();
             else
                 ShowError(error);
         }, primary: true);
+        void ShowFieldError(TextBox input, string error)
+        {
+            ShowError(error);
+            tabs.SelectedIndex = 1;
+            tabs.UpdateLayout();
+            input.Focus();
+            input.SelectAll();
+            input.BringIntoView();
+        }
         apply.IsDefault = true;
         apply.MinWidth = 84;
         apply.Height = 36;
         saveButtons.Children.Add(apply);
         buttons.Children.Add(message);
         buttons.Children.Add(saveButtons);
-        DockPanel.SetDock(buttons, Dock.Bottom);
-        frame.Children.Add(buttons);
+        var footer = SettingsChrome.Footer(buttons);
+        DockPanel.SetDock(footer, Dock.Bottom);
+        frame.Children.Add(footer);
         frame.Children.Add(tabs);
         SourceInitialized += (_, _) => PlaceOnScreen(screen);
         Loaded += (_, _) => (tabs.SelectedItem as TabItem)?.Focus();
@@ -262,33 +287,16 @@ internal sealed class SettingsWindow : Window
         base.OnKeyDown(e);
     }
 
-    private Border CreateHeader()
-    {
-        var caption = new DockPanel { Height = 45, Margin = new Thickness(18, 0, 10, 0) };
-        var close = Ui.Button("关闭", Close, "close");
-        close.VerticalAlignment = VerticalAlignment.Center;
-        DockPanel.SetDock(close, Dock.Right);
-        caption.Children.Add(close);
-        var icon = new Image { Source = Ui.AppIcon(32), Width = 26, Height = 26, Margin = new Thickness(0, 0, 8, 0) };
-        caption.Children.Add(icon);
-        var title = Ui.Heading("设置", 18);
-        title.VerticalAlignment = VerticalAlignment.Center;
-        caption.Children.Add(title);
-        var header = new Border { Child = caption, CornerRadius = new(9, 9, 0, 0), BorderThickness = new(0, 0, 0, 1) };
-        header.SetResourceReference(Border.BackgroundProperty, "HeaderBrush");
-        header.SetResourceReference(Border.BorderBrushProperty, "LineBrush");
-        header.MouseLeftButtonDown += (_, args) =>
-        {
-            if (Mouse.LeftButton == MouseButtonState.Pressed)
-            {
-                args.Handled = true;
-                DragMove();
-            }
-        };
-        return header;
-    }
+    private static StackPanel SectionContent() => new() { Margin = new Thickness(0, 12, 4, 2) };
 
-    private static StackPanel SectionContent() => new() { Margin = new Thickness(0, 16, 4, 8) };
+    private static CheckBox AddCheck(Panel parent, string title, bool value)
+    {
+        var check = new CheckBox { Content = title, IsChecked = value, Margin = new Thickness(0, 0, 0, 8) };
+        check.SetResourceReference(StyleProperty, "SettingsCheck");
+        check.AutomationName(title);
+        parent.Children.Add(check);
+        return check;
+    }
 
     private static void AddSection(TabControl tabs, string name, StackPanel fields)
     {
@@ -306,11 +314,10 @@ internal sealed class SettingsWindow : Window
 
     private TextBox AddWorkingDirectory(StackPanel data, string currentDirectory, string? defaultDirectory)
     {
-        data.Children.Add(Ui.Text("数据文件夹", 13, "MutedBrush"));
         var input = Ui.Input("数据文件夹", currentDirectory);
         input.IsReadOnly = defaultDirectory is null;
         input.ToolTip = "存放 todo.md 的文件夹";
-        var row = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+        var row = new DockPanel();
         if (defaultDirectory is not null)
         {
             var reset = Ui.Button("默认", () => input.Text = defaultDirectory);
@@ -437,7 +444,7 @@ internal sealed class SettingsWindow : Window
         message.BringIntoView();
     }
 
-    private TextBox ColorField(string label, string value)
+    private TextBox ColorField(Grid group, string label, string value, int column)
     {
         var row = new DockPanel { Margin = new Thickness(0, 3, 0, 0) };
         var input = Ui.Input(label, value);
@@ -450,7 +457,8 @@ internal sealed class SettingsWindow : Window
                 input.Text = picker.Selection;
         });
         chip.Width = 54;
-        chip.Content = new Border { Width = 20, Height = 11, CornerRadius = new CornerRadius(3) };
+        chip.SetResourceReference(Control.BorderBrushProperty, "EdgeBrush");
+        chip.Content = new Border { Width = 24, Height = 14, CornerRadius = new CornerRadius(3) };
         chip.ToolTip = "选择" + label;
         void UpdateChip()
         {
@@ -461,20 +469,26 @@ internal sealed class SettingsWindow : Window
         DockPanel.SetDock(chip, Dock.Right);
         row.Children.Add(chip);
         row.Children.Add(input);
-        AddField(label, row);
+        var field = new StackPanel();
+        field.Children.Add(Ui.Text(label, 13, "MutedBrush"));
+        field.Children.Add(row);
+        Grid.SetColumn(field, column);
+        group.Children.Add(field);
         return input;
     }
 
-    private Slider Scale(string label, int initial, int minimum, int maximum, string unit = "", int step = 1)
+    private static Slider Scale(Panel fields, string label, int initial, int minimum, int maximum, string unit, int step = 1)
     {
         var row = new DockPanel { Margin = new Thickness(0, 7, 0, 0) };
         var title = Ui.Text(label, 13, "InkBrush");
         title.Width = 80;
+        title.VerticalAlignment = VerticalAlignment.Center;
         DockPanel.SetDock(title, Dock.Left);
         row.Children.Add(title);
         var amount = Ui.Text(initial.ToString(CultureInfo.InvariantCulture) + unit, 13, "MutedBrush");
         amount.Width = 43;
         amount.TextAlignment = TextAlignment.Right;
+        amount.VerticalAlignment = VerticalAlignment.Center;
         DockPanel.SetDock(amount, Dock.Right);
         row.Children.Add(amount);
         var slider = new Slider
@@ -490,11 +504,4 @@ internal sealed class SettingsWindow : Window
         return slider;
     }
 
-    private void AddField(string label, UIElement control)
-    {
-        var title = Ui.Text(label, 13, "InkBrush");
-        title.Margin = new Thickness(0, 6, 0, 0);
-        fields.Children.Add(title);
-        fields.Children.Add(control);
-    }
 }

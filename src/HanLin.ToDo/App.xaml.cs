@@ -48,8 +48,11 @@ public partial class App : Application
     private Mutex? instance;
     private bool ownsInstance;
     private bool noteVisible = true;
-    private string displaySignature = "";
+    private DisplayLayout displayLayout = null!;
     private DispatcherTimer? displayTimer;
+    private volatile bool displayChangePending;
+    private bool restoringDisplayLayout;
+    private bool retryDisplayPlacement;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -92,8 +95,8 @@ public partial class App : Application
             startup = new StartupEntry(alternate is null ? "HanLin-ToDo" : "HanLin-ToDo-" + identity,
                 alternate is null ? null : directory);
             preferences = storage.Read(out string? warning);
-            displaySignature = DisplayLayout.Signature();
-            preferences = ApplyPlacement(preferences, displaySignature);
+            Ui.AnimationsEnabled = preferences.AnimationsEnabled;
+            displayLayout = DisplayLayout.Capture();
             warning = LoadTaskDirectory(warning);
             if (firstRun && taskDirectoryReady)
             {
@@ -142,16 +145,16 @@ public partial class App : Application
             note.RestoreRequested += RestoreTask;
             note.BatchDeleteRequested += DeleteTasks;
             note.ExportRequested += ExportTasks;
-            desktop = new DesktopSurface(note, preferences, SaveWindowPlacements);
+            desktop = new DesktopSurface(note, preferences, SaveWindowPlacements, displayChangePending: IsDisplayChangePending);
             note.Workspace = Path.GetDirectoryName(tasks.Path)!;
             current = CleanOldTrash();
             note.UpdateTasks(current);
             note.ShowNotice(warning);
             CreateTray();
             RegisterHotkeys();
-            RefreshDesktop();
             LoadTextNotes();
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+            SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
             timer = new DispatcherTimer(TimeSpan.FromSeconds(2), DispatcherPriority.Background, (_, _) =>
             {
                 if (alternate is null && ReadDesktopUpdateRequest(desktopData))
@@ -298,8 +301,6 @@ public partial class App : Application
         trayMenu.AddAction("显示所有文本便签", "eye", RestoreTextNotes);
         visibleMenu = trayMenu.AddAction("隐藏待办清单", "eye-off", () => SetNoteVisible(!noteVisible));
         trayMenu.AddAction("设置…", "settings", ShowSettings);
-        trayMenu.AddAction("打开数据文件夹", "file", OpenDataFolder);
-        trayMenu.AddAction("打开任务文件", "file", OpenTaskFile);
         trayMenu.Items.Add(new Forms.ToolStripSeparator());
         trayMenu.AddAction("退出 HanLin-ToDo", "exit", () => TryExit());
         tray = new Forms.NotifyIcon { Icon = trayIcon, Text = "寒淋待办·HanLin-ToDo", ContextMenuStrip = trayMenu, Visible = true };
@@ -435,8 +436,9 @@ public partial class App : Application
         settingsWindow?.Activate();
     }
 
-    private string? ApplySettings(NoteTheme theme, bool startWithWindows, string requestedDirectory)
+    private string? ApplySettings(NotePreferences draft, bool startWithWindows, string requestedDirectory)
     {
+        var theme = draft.Theme;
         string directory;
         try
         {
@@ -480,7 +482,11 @@ public partial class App : Application
             return "保存开机启动设置失败。";
         }
 
-        var updated = preferences with { Theme = theme };
+        var updated = preferences with
+        {
+            Theme = theme, ShowCompleted = draft.ShowCompleted,
+            AnimationsEnabled = draft.AnimationsEnabled, DefaultTextNotePinned = draft.DefaultTextNotePinned
+        };
         if (taskLocation.CanChoose)
             updated = updated with
             {
@@ -496,7 +502,7 @@ public partial class App : Application
         if (saved)
         {
             if (scaleChanged)
-                DesktopSurface.ClearPlacementHistory();
+                DesktopSurface.ResetDisplayGestures();
             if (replacementSnapshot is not null)
             {
                 tasks = replacement;
@@ -527,6 +533,13 @@ public partial class App : Application
     {
         if (keepLockedGeometry)
             next = preferences.PreserveLockedGeometry(next);
+        var positions = CaptureDisplayPositions();
+        foreach (var (id, textNote) in textNotes)
+            if (textNote.PlacementWithTheme(next.Theme) is { } placement)
+                positions[id] = placement;
+        if (next.Left is not null && next.Top is not null)
+            positions[Guid.Empty] = NotePlacement.From(next);
+        next = StoreDisplayPositions(next, displayLayout, positions);
         try
         {
             storage.Save(next);
@@ -549,6 +562,7 @@ public partial class App : Application
             || next.Theme.Font != preferences.Theme.Font || next.Theme.TitleFont != preferences.Theme.TitleFont)
             Ui.SetTheme(next.Theme);
         preferences = next;
+        Ui.AnimationsEnabled = next.AnimationsEnabled;
         note.Apply(preferences);
         desktop?.Apply(preferences);
         if (themeChanged)
@@ -556,46 +570,6 @@ public partial class App : Application
                 textNote.UpdateTheme(next.Theme);
         settingsWindow?.FollowWindowGeometry(preferences);
         note.ShowNotice(null);
-    }
-
-    private static NotePreferences ApplyPlacement(NotePreferences preferences, string signature)
-    {
-        return preferences.Placements.TryGetValue(signature, out var saved) ? saved.ApplyTo(preferences) : preferences;
-    }
-
-    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
-    {
-        if (displayTimer is null)
-        {
-            displayTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
-            {
-                Interval = TimeSpan.FromMilliseconds(600)
-            };
-            displayTimer.Tick += ApplyDisplayLayout;
-        }
-        displayTimer.Stop();
-        displayTimer.Start();
-    }
-
-    private void ApplyDisplayLayout(object? sender, EventArgs e)
-    {
-        displayTimer?.Stop();
-        string next = DisplayLayout.Signature();
-        if (next == displaySignature)
-            return;
-        DesktopSurface.ClearPlacementHistory();
-        var placements = new Dictionary<string, NotePlacement>(preferences.Placements);
-        if (preferences.Left is not null && preferences.Top is not null)
-            placements[displaySignature] = NotePlacement.From(preferences);
-        displaySignature = next;
-        foreach (var textNote in textNotes.Values)
-            textNote.Reposition();
-        var applied = preferences with { Placements = placements };
-        if (placements.TryGetValue(next, out var saved))
-            applied = saved.ApplyTo(applied);
-        else
-            applied = applied with { Left = null, Top = null, Pixels = null };
-        ChangePreferences(applied, keepLockedGeometry: false);
     }
 
     private static void LogError(string source, Exception? error)
@@ -769,6 +743,7 @@ public partial class App : Application
         timer?.Stop();
         displayTimer?.Stop();
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
         launchWait?.Unregister(null);
         settingsWait?.Unregister(null);
         if (hotkey is { IsDisposed: false })

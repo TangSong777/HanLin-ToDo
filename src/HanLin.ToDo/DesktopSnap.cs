@@ -19,8 +19,11 @@ internal static class DesktopSnap
     public static bool IsWithinSizeRange(Rectangle card, Rectangle reference, int threshold) =>
         Distance(card, reference) <= threshold * 7;
 
+    public static bool HasAdjacentEdge(IReadOnlySet<int> edges, int position, int minimum, int maximum) =>
+        (position > minimum && edges.Contains(position - 1)) || (position < maximum && edges.Contains(position + 1));
+
     public static SizeMatch MatchingSize(int size, int reference) => size == reference ? SizeMatch.Equal
-        : size == HalfSize(reference) ? SizeMatch.Half : SizeMatch.None;
+        : Math.Abs(2L * size - reference) <= 1 ? SizeMatch.Half : SizeMatch.None;
 
     public static Match? Find(Rectangle card, Rectangle area, ResizeEdge resizeEdges, bool horizontal,
         int minimumSize, int maximumSize, int threshold, Guide? active, IReadOnlyList<Target> targets)
@@ -48,6 +51,7 @@ internal static class DesktopSnap
         int bestGap = int.MaxValue;
         Match? best = null;
         Match? held = null;
+        HashSet<int>? edgeOffsets = null;
         foreach (var target in targets)
         {
             var reference = target.Card;
@@ -82,6 +86,8 @@ internal static class DesktopSnap
                 int distance = Math.Abs(offset);
                 if (offset < minimum || offset > maximum || distance > release)
                     return;
+                if (size != SizeMatch.None && HasAdjacentEdge(EdgeOffsets(), offset, minimum, maximum))
+                    return;
                 var guide = new Guide(target.Handle, edge, referenceEdge, size);
                 if (active == guide)
                 {
@@ -97,6 +103,21 @@ internal static class DesktopSnap
             }
         }
         return best;
+
+        HashSet<int> EdgeOffsets()
+        {
+            if (edgeOffsets is not null)
+                return edgeOffsets;
+            // A dimension stop one physical pixel away should not capture before a real edge.
+            int at = resizing == first ? start : end;
+            edgeOffsets = new HashSet<int>();
+            foreach (var target in targets)
+            {
+                edgeOffsets.Add((horizontal ? target.Card.Left : target.Card.Top) - at);
+                edgeOffsets.Add((horizontal ? target.Card.Right : target.Card.Bottom) - at);
+            }
+            return edgeOffsets;
+        }
     }
 
     public static (ResizeEdge Moving, ResizeEdge Reference) AlignedEdges(Rectangle card, ResizeEdge edges,

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -56,7 +57,7 @@ internal sealed record NoteTheme
     internal int MinimumWidth => (int)Math.Ceiling(236 * Scale / 100.0);
     internal int MinimumHeight => (int)Math.Ceiling(185 * Scale / 100.0);
 
-    public NoteTheme Normalize()
+    public NoteTheme Normalize(bool preserveSize = false)
     {
         string font = NoteFonts.Normalize(Font);
         var normalized = this with
@@ -78,8 +79,8 @@ internal sealed record NoteTheme
         };
         return normalized with
         {
-            Width = Math.Clamp(Width, normalized.MinimumWidth, MaximumDimension),
-            Height = Math.Clamp(Height, normalized.MinimumHeight, MaximumDimension)
+            Width = Math.Clamp(Width, preserveSize ? 1 : normalized.MinimumWidth, MaximumDimension),
+            Height = Math.Clamp(Height, preserveSize ? 1 : normalized.MinimumHeight, MaximumDimension)
         };
     }
 
@@ -109,6 +110,27 @@ internal sealed record NotePlacement
         Pixels = preferences.Pixels
     };
 
+    public static NotePlacement FromBounds(Rectangle bounds, int dpi, int scale) => new()
+    {
+        Left = bounds.Left,
+        Top = bounds.Top,
+        Width = Math.Max(1, DesktopSurface.ToCardUnits(bounds.Width, dpi / 96.0)),
+        Height = Math.Max(1, DesktopSurface.ToCardUnits(bounds.Height, dpi / 96.0)),
+        Scale = scale,
+        Pixels = new NotePixels(bounds.Width, bounds.Height, dpi)
+    };
+
+    public Rectangle BoundsAt(int dpi)
+    {
+        double scale = dpi / 96.0;
+        bool exact = Pixels?.Dpi == dpi;
+        int width = exact && DesktopSurface.ToCardUnits(Pixels!.Width, scale) == Width
+            ? Pixels.Width : DesktopSurface.ToPixels(Width, scale);
+        int height = exact && DesktopSurface.ToCardUnits(Pixels!.Height, scale) == Height
+            ? Pixels.Height : DesktopSurface.ToPixels(Height, scale);
+        return new Rectangle(Left, Top, width, height);
+    }
+
     public NotePreferences ApplyTo(NotePreferences preferences) => preferences with
     {
         Left = Left,
@@ -126,6 +148,8 @@ internal sealed record NotePreferences
     public bool Locked { get; init; }
     public bool Pinned { get; init; }
     public bool ShowCompleted { get; init; }
+    public bool AnimationsEnabled { get; init; } = true;
+    public bool DefaultTextNotePinned { get; init; } = true;
     public string TaskView { get; init; } = TodoViews.All;
     public TaskSort Sort { get; init; } = TaskSort.Due;
     public string? WorkingDirectory { get; init; }
@@ -134,6 +158,8 @@ internal sealed record NotePreferences
     public Dictionary<string, NotePlacement> Placements { get; init; } = new();
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<Guid, NotePlacement>? TextNotePlacements { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, Dictionary<Guid, NotePlacement>>? TextNoteDisplayPlacements { get; init; }
 
     public NotePreferences PreserveLockedGeometry(NotePreferences next)
     {
@@ -163,9 +189,10 @@ internal sealed class PreferencesFile(string path)
             var preferences = JsonSerializer.Deserialize<NotePreferences>(File.ReadAllText(path)) ?? new();
             return preferences with
             {
-                Theme = (preferences.Theme ?? new()).Normalize(),
+                Theme = (preferences.Theme ?? new()).Normalize(preserveSize: preferences.Pixels is not null),
                 Placements = preferences.Placements ?? new(),
                 TextNotePlacements = ReadTextNotePlacements(preferences.TextNotePlacements),
+                TextNoteDisplayPlacements = ReadTextNoteDisplayPlacements(preferences.TextNoteDisplayPlacements),
                 TaskView = TodoViews.Normalize(preferences.TaskView),
                 Sort = Enum.IsDefined(preferences.Sort) ? preferences.Sort : TaskSort.Due
             };
@@ -180,6 +207,18 @@ internal sealed class PreferencesFile(string path)
 
     public void Save(NotePreferences settings) =>
         AtomicFile.Write(path, JsonSerializer.Serialize(settings, SaveOptions));
+
+    private static Dictionary<string, Dictionary<Guid, NotePlacement>>? ReadTextNoteDisplayPlacements(
+        Dictionary<string, Dictionary<Guid, NotePlacement>>? stored)
+    {
+        if (stored is null)
+            return null;
+        var valid = new Dictionary<string, Dictionary<Guid, NotePlacement>>();
+        foreach (var (layout, positions) in stored)
+            if (ReadTextNotePlacements(positions) is { } placements)
+                valid.Add(layout, placements);
+        return valid.Count == 0 ? null : valid;
+    }
 
     private static Dictionary<Guid, NotePlacement>? ReadTextNotePlacements(Dictionary<Guid, NotePlacement>? stored)
     {

@@ -25,6 +25,7 @@ public partial class App
         int offset = 26 * (textNotes.Values.Count(note => note.Visible) % 6);
         var state = new TextNoteState
         {
+            Pinned = preferences.DefaultTextNotePinned,
             Left = area.Left + area.Width / 2 - 150 + offset,
             Top = area.Top + area.Height / 3 + offset
         };
@@ -56,8 +57,9 @@ public partial class App
         try
         {
             state ??= textNoteStore.Read(id);
-            var placement = preferences.TextNotePlacements?.GetValueOrDefault(id);
-            var textNote = new TextNote(textNoteStore, id, state, preferences.Theme, placement, SaveWindowPlacements);
+            var placement = displayLayout.Remembered(preferences.TextNoteDisplayPlacements)?.GetValueOrDefault(id) ??
+                preferences.TextNotePlacements?.GetValueOrDefault(id);
+            var textNote = new TextNote(textNoteStore, id, state, preferences.Theme, placement, SaveWindowPlacements, IsDisplayChangePending);
             textNote.TitleChanged += changed =>
             {
                 textNoteEntries[id] = changed.Title;
@@ -102,6 +104,8 @@ public partial class App
 
     private bool SaveWindowPlacements(IReadOnlyList<DesktopSurface.PlacementUpdate> updates)
     {
+        if (IsDisplayChangePending(IntPtr.Zero))
+            return false;
         var next = preferences;
         bool mainChanged = false;
         Dictionary<Guid, NotePlacement>? textPlacements = null;
@@ -119,13 +123,14 @@ public partial class App
                 var main = proposed.ApplyTo(preferences);
                 var layouts = new Dictionary<string, NotePlacement>(preferences.Placements)
                 {
-                    [displaySignature] = proposed
+                    [displayLayout.Signature] = proposed
                 };
                 next = main with { Placements = layouts };
                 mainChanged = true;
             }
         }
         next = next with { TextNotePlacements = textPlacements ?? preferences.TextNotePlacements };
+        next = StoreDisplayPositions(next, displayLayout, updates.ToDictionary(update => update.TextNoteId ?? Guid.Empty, update => update.Placement));
         try
         {
             // Write the complete group before applying any member's new preferences.
@@ -186,6 +191,7 @@ public partial class App
         bool failed = false;
         Exception? orderError = null;
         var reopen = new List<Guid>();
+        var states = new Dictionary<Guid, TextNoteState>();
         try
         {
             foreach (Guid id in textNoteStore.List(out orderError))
@@ -193,6 +199,7 @@ public partial class App
                 try
                 {
                     var state = textNoteStore.Read(id);
+                    states.Add(id, state);
                     textNoteEntries.Add(id, state.Title);
                     textNoteOrder.Add(id);
                     if (state.Visible)
@@ -211,8 +218,19 @@ public partial class App
             failed = true;
         }
         UpdateTextNoteList();
+        InitializeDisplayPositions(states);
         foreach (Guid id in reopen)
-            GetTextNote(id)?.RefreshDesktop();
+            GetTextNote(id, states[id])?.RefreshDesktop();
+        try
+        {
+            preferences = StoreDisplayPositions(preferences, displayLayout, CaptureDisplayPositions());
+            storage.Save(preferences);
+        }
+        catch (Exception ex) when (IsExpected(ex))
+        {
+            LogError("DisplayLayout", ex);
+            note.ShowNotice("窗口已恢复，但显示布局暂时无法保存。");
+        }
         if (orderError is not null)
             LogError("TextNoteOrder", orderError);
         if (failed)

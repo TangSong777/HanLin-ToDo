@@ -82,7 +82,8 @@ internal sealed partial class DesktopSurface
         if (!dockRefreshQueued)
             return;
         dockRefreshQueued = false;
-        if (dockAlignmentQueued && activeWindowDrag is null && sweepOwner is null && !committingPlacement)
+        if (dockAlignmentQueued && activeWindowDrag is null && sweepOwner is null && !committingPlacement &&
+            !visibleSurfaces.Any(entry => entry.Value.displayChangePending?.Invoke(entry.Key) == true))
         {
             dockAlignmentQueued = false;
             var alignment = AlignDockSeams();
