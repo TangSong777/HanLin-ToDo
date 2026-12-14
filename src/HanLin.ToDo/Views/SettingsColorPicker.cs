@@ -30,7 +30,7 @@ internal sealed class SettingsColorPicker : Window
         Width = 360;
         Background = Brushes.Transparent;
         Ui.ConfigureText(this);
-        Ui.SetTheme(new NoteTheme(), Resources);
+        Ui.SetTheme(new NoteTheme { ColorMode = Ui.ColorMode }, Resources);
         FontFamily = new FontFamily("Microsoft YaHei UI");
         FontSize = 13;
 

@@ -11,7 +11,7 @@ using System.Windows.Threading;
 
 namespace HanLin.ToDo;
 
-internal sealed class TextNoteView : DesktopNoteView
+internal sealed partial class TextNoteView : DesktopNoteView
 {
     private readonly TextBox caption;
     private readonly RichTextBox editor;
@@ -28,16 +28,16 @@ internal sealed class TextNoteView : DesktopNoteView
     public event Action? Edited;
     public Func<string, bool>? SaveTitle { get; set; }
 
-    public TextNoteView(string title, byte[]? rtf) : this(new TextBox
+    public TextNoteView(string title, byte[]? rtf, TextNotePart[][]? content = null) : this(new TextBox
     {
         Text = title,
         IsReadOnly = true,
         Style = (Style)Application.Current.FindResource("TextNoteCaption")
-    }, rtf)
+    }, rtf, content)
     {
     }
 
-    private TextNoteView(TextBox caption, byte[]? rtf) : base(caption)
+    private TextNoteView(TextBox caption, byte[]? rtf, TextNotePart[][]? content) : base(caption)
     {
         this.caption = caption;
         titleInput = new TextBox
@@ -68,14 +68,18 @@ internal sealed class TextNoteView : DesktopNoteView
             UndoLimit = 96
         };
         editor.AutomationName("便签正文");
-        if (rtf is { Length: > 0 })
+        if (content is not null)
+        {
+            RestoreContent(content);
+        }
+        else if (rtf is { Length: > 0 })
         {
             using var stream = new MemoryStream(rtf, writable: false);
             Body.Load(stream, DataFormats.Rtf);
             ClearSourceAppearance();
-            editor.CaretPosition = document.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
-            empty = string.IsNullOrWhiteSpace(Body.Text);
         }
+        editor.CaretPosition = document.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
+        empty = DocumentIsEmpty();
         editor.IsUndoEnabled = false;
         editor.IsUndoEnabled = true;
         SetupTitleEditor();
@@ -95,6 +99,7 @@ internal sealed class TextNoteView : DesktopNoteView
         formats.Children.Add(bold);
         formats.Children.Add(italic);
         formats.Children.Add(underline);
+        formats.Children.Add(Ui.Button("插入图像", ChooseImage, "image"));
         var footer = new DockPanel();
         DockPanel.SetDock(ResizeGrip, Dock.Right);
         DockPanel.SetDock(formats, Dock.Left);
@@ -109,8 +114,36 @@ internal sealed class TextNoteView : DesktopNoteView
         Layout.Children.Add(footerBand);
 
         SetupEditMenu(editor);
+        editor.AllowDrop = true;
+        editor.PreviewDragOver += PreviewFileDrop;
+        editor.PreviewDrop += DropFiles;
+        editor.AddHandler(PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler(OpenInline), true);
+        CommandManager.AddPreviewCanExecuteHandler(editor, (_, args) =>
+        {
+            if (args.Command != ApplicationCommands.Paste || !Clipboard.ContainsFileDropList())
+                return;
+            args.CanExecute = true;
+            args.Handled = true;
+        });
+        CommandManager.AddPreviewExecutedHandler(editor, (_, args) =>
+        {
+            if (args.Command != ApplicationCommands.Paste || !Clipboard.ContainsFileDropList() ||
+                Clipboard.GetDataObject() is not { } clipboard)
+                return;
+            var paths = ClipboardPaths(clipboard);
+            if (paths.Length == 0)
+                return;
+            args.Handled = true;
+            InsertLinks(paths);
+        });
         DataObject.AddPastingHandler(editor, (_, args) =>
         {
+            if (!args.IsDragDrop && ClipboardPaths(args.DataObject) is { Length: > 0 } paths)
+            {
+                args.CancelCommand();
+                InsertLinks(paths);
+                return;
+            }
             // Notes accept text from the clipboard. Formatting stays under the editor's controls.
             if (args.IsDragDrop || !args.DataObject.GetDataPresent(DataFormats.UnicodeText, autoConvert: true))
             {
@@ -123,7 +156,7 @@ internal sealed class TextNoteView : DesktopNoteView
         });
         editor.TextChanged += (_, _) => Edited?.Invoke();
         editor.IsKeyboardFocusWithinChanged += (_, _) => RefreshHint(
-            !editor.IsKeyboardFocusWithin ? string.IsNullOrWhiteSpace(Body.Text) : empty);
+            !editor.IsKeyboardFocusWithin ? DocumentIsEmpty() : empty);
         editor.SelectionChanged += (_, _) => RefreshFormats();
         editor.AddHandler(CommandManager.ExecutedEvent, new ExecutedRoutedEventHandler((_, args) =>
         {
@@ -274,16 +307,6 @@ internal sealed class TextNoteView : DesktopNoteView
         caption.Visibility = Visibility.Visible;
         if (focusBody)
             FocusEditor();
-    }
-
-    public byte[] Capture(out bool isEmpty)
-    {
-        var body = Body;
-        isEmpty = string.IsNullOrWhiteSpace(body.Text);
-        RefreshHint(isEmpty);
-        using var stream = new MemoryStream();
-        body.Save(stream, DataFormats.Rtf);
-        return stream.ToArray();
     }
 
     public void FocusEditor() => editor.Focus();

@@ -18,6 +18,7 @@ internal sealed class SettingsWindow : Window
 {
     private readonly TextBox accent;
     private readonly TextBox surface;
+    private readonly FontPicker colorMode;
     private readonly FontPicker font;
     private readonly FontPicker titleFont;
     private readonly Slider size;
@@ -45,7 +46,6 @@ internal sealed class SettingsWindow : Window
         this.cleanAttachments = cleanAttachments;
         var theme = preferences.Theme;
         Ui.ConfigureText(this);
-        Ui.SetTheme(new NoteTheme(), Resources);
         Title = "寒淋待办 · 设置";
         Icon = Ui.AppIcon();
         Width = 600;
@@ -60,8 +60,8 @@ internal sealed class SettingsWindow : Window
         SetResourceReference(TextElement.ForegroundProperty, "InkBrush");
         var frame = new DockPanel
         {
-            Background = SystemParameters.HighContrast ? SystemColors.WindowBrush : Ui.Brush(Ui.ColorFrom("#F4EFEA"))
         };
+        frame.SetResourceReference(Panel.BackgroundProperty, "SettingsCanvasBrush");
         Content = SettingsChrome.Frame(frame);
         // 点击空白处时释放键盘焦点，避免焦点描线停留在按钮上。
         PreviewMouseDown += (_, e) => FocusCues.ReleaseFocusOnBlank(this, e.OriginalSource);
@@ -102,6 +102,9 @@ internal sealed class SettingsWindow : Window
         FollowWindowGeometry(preferences);
 
         var colors = SettingsChrome.Group(appearance, "配色");
+        var modes = TwoColumns();
+        colorMode = AddFont(modes, "界面主题", (int)theme.ColorMode, 0, "与系统保持一致", "明亮", "暗黑");
+        colors.Children.Add(modes);
         var colorRow = TwoColumns();
         accent = ColorField(colorRow, "主色", theme.Accent, 0);
         surface = ColorField(colorRow, "底色", theme.Surface, 2);
@@ -201,6 +204,7 @@ internal sealed class SettingsWindow : Window
             {
                 Accent = accent.Text.Trim(),
                 Surface = surface.Text.Trim(),
+                ColorMode = (NoteColorMode)colorMode.SelectedIndex,
                 Font = font.SelectedIndex switch
                 {
                     1 => NoteFonts.SimSun,

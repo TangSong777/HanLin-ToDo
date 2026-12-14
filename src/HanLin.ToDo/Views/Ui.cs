@@ -52,12 +52,25 @@ internal static class Ui
 
     /// <summary>主题每换一次就 +1；缓存下来的样式/画刷据此判断是否失效。</summary>
     public static int ThemeVersion { get; private set; }
+    public static NoteColorMode ColorMode { get; private set; }
+    public static bool IsDark(NoteColorMode mode) => !SystemParameters.HighContrast && (mode switch
+    {
+        NoteColorMode.Dark => true,
+        NoteColorMode.Light => false,
+        _ => Microsoft.Win32.Registry.GetValue(
+            @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "AppsUseLightTheme", 1) is 0
+    });
 
     public static void SetTheme(NoteTheme theme, ResourceDictionary? palette = null)
     {
-        Color surface = ColorFrom(theme.Surface);
+        bool dark = IsDark(theme.ColorMode);
+        if (palette is null)
+            ColorMode = theme.ColorMode;
+        Color surface = SystemParameters.HighContrast ? SystemColors.WindowColor
+            : dark ? ColorFrom("#221D1A") : ColorFrom(theme.Surface);
         Color accent = ColorFrom(theme.Accent);
-        Color ink = ContrastInk(surface);
+        Color ink = SystemParameters.HighContrast ? SystemColors.WindowTextColor : ContrastInk(surface);
         bool pale = Luminance(surface) > 0.65;
         var resources = palette ?? Application.Current.Resources;
         var titleFont = theme.TitleFont switch
@@ -70,6 +83,8 @@ internal static class Ui
         resources["TitleFontWeight"] = theme.TitleFont == NoteTitleFont.YueHei && titleFont is not null
             ? FontWeights.Normal : FontWeights.SemiBold;
         resources["SurfaceBrush"] = Brush(surface);
+        resources["SettingsCanvasBrush"] = Brush(SystemParameters.HighContrast ? surface
+            : ColorFrom(dark ? "#1A1614" : "#F4EFEA"));
         resources["HeaderBrush"] = new LinearGradientBrush(
             [new(Mix(surface, accent, 0.17), 0), new(surface, 0.33), new(surface, 1)],
             new Point(0, 0), new Point(0.18, 1));
@@ -79,7 +94,7 @@ internal static class Ui
         resources["InkBrush"] = Brush(ink);
         resources["MutedBrush"] = Brush(pale ? ColorFrom("#736460") : ink);
         resources["CheckBrush"] = Brush(pale ? ColorFrom("#8F7C76") : ink);
-        resources["OverdueBrush"] = Brush(pale ? ColorFrom("#93444D") : ink);
+        resources["OverdueBrush"] = Brush(dark ? ColorFrom("#FDAFAB") : pale ? ColorFrom("#93444D") : ink);
         resources["TintBrush"] = Brush(Mix(surface, accent, 0.12));
         resources["RowHoverBrush"] = Brush(Mix(surface, accent, 0.06));
         resources["HoverBrush"] = Brush(Mix(surface, accent, 0.24));
@@ -381,6 +396,7 @@ internal static class Ui
             "eye" => "M 1.3,7 C 4.2,2.2 9.8,2.2 12.7,7 C 9.8,11.8 4.2,11.8 1.3,7 Z M 8.5,7 A 1.5,1.5 0 0 1 5.5,7 A 1.5,1.5 0 0 1 8.5,7 Z",
             "eye-off" => "M 1.3,7 C 2,5.8 3,4.8 4.1,4.3 M 6.2,3.5 C 8.8,3.2 11.1,4.5 12.7,7 C 12,8.2 11,9.2 9.9,9.7 M 7.8,10.5 C 5.2,10.8 2.9,9.5 1.3,7 M 2,2 L 12,12",
             "file" => "M 3,1.4 H 8.2 L 11,4.2 V 12.6 H 3 Z M 8.2,1.4 V 4.2 H 11 M 5.2,7 H 8.8 M 5.2,9.5 H 8.8",
+            "image" => "M 1.5,2.5 H 12.5 V 11.5 H 1.5 Z M 2,10 L 5,7 L 7,9 L 9,6 L 12,9",
             "bold" => "M 4,2.5 H 7 A 2.2,2.2 0 0 1 7,6.9 H 4 M 4,2.5 V 11.5 H 7.7 A 2.3,2.3 0 0 0 7.7,6.9 H 7",
             "italic" => "M 6.6,2.5 H 11 M 8.8,2.5 L 5.2,11.5 M 3,11.5 H 7.4",
             "underline" => "M 3.7,2.4 V 6.6 A 3.3,3.3 0 0 0 10.3,6.6 V 2.4 M 2.8,12 H 11.2",

@@ -559,7 +559,8 @@ public partial class App : Application
         var previousTheme = preferences.Theme with { Width = next.Theme.Width, Height = next.Theme.Height };
         bool themeChanged = next.Theme != previousTheme;
         if (next.Theme.Accent != preferences.Theme.Accent || next.Theme.Surface != preferences.Theme.Surface
-            || next.Theme.Font != preferences.Theme.Font || next.Theme.TitleFont != preferences.Theme.TitleFont)
+            || next.Theme.Font != preferences.Theme.Font || next.Theme.TitleFont != preferences.Theme.TitleFont
+            || next.Theme.ColorMode != preferences.Theme.ColorMode)
             Ui.SetTheme(next.Theme);
         preferences = next;
         Ui.AnimationsEnabled = next.AnimationsEnabled;

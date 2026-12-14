@@ -20,6 +20,15 @@ public partial class App
 
     private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
     {
+        if (e.Category is UserPreferenceCategory.General or UserPreferenceCategory.Color
+            or UserPreferenceCategory.Accessibility)
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                Ui.SetTheme(preferences.Theme);
+                note.Apply(preferences);
+                foreach (var textNote in textNotes.Values)
+                    textNote.UpdateTheme(preferences.Theme);
+            }));
         if (e.Category is UserPreferenceCategory.Desktop or UserPreferenceCategory.Window or UserPreferenceCategory.General)
             OnDisplaySettingsChanged(sender, e);
     }

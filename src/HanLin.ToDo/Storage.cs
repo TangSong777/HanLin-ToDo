@@ -11,6 +11,7 @@ using System.Threading;
 namespace HanLin.ToDo;
 
 internal enum NoteTitleFont { YueHei, Body, YaHei, SimSun }
+internal enum NoteColorMode { System, Light, Dark }
 
 internal static class NoteFonts
 {
@@ -45,6 +46,7 @@ internal sealed record NoteTheme
 
     public string Accent { get; init; } = "#E48887";
     public string Surface { get; init; } = "#FFFCF9";
+    public NoteColorMode ColorMode { get; init; }
     public string Font { get; init; } = NoteFonts.YaHei;
     public NoteTitleFont TitleFont { get; init; } = NoteTitleFont.YueHei;
     public int Size { get; init; } = DefaultTextSize;
@@ -64,6 +66,7 @@ internal sealed record NoteTheme
         {
             Accent = IsColor(Accent) ? Accent : "#E48887",
             Surface = IsColor(Surface) ? Surface : "#FFFCF9",
+            ColorMode = Enum.IsDefined(ColorMode) ? ColorMode : NoteColorMode.System,
             Font = font,
             TitleFont = TitleFont switch
             {

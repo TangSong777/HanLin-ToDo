@@ -12,6 +12,7 @@ internal sealed record TextNoteState
 
     public string Title { get; init; } = DefaultTitle;
     public byte[]? Rtf { get; init; }
+    public TextNotePart[][]? Content { get; init; }
     public int? Left { get; init; }
     public int? Top { get; init; }
     public int Width { get; init; } = 284;
@@ -28,6 +29,9 @@ internal sealed record TextNoteState
         return cleaned.Length == 0 ? DefaultTitle : cleaned;
     }
 }
+
+internal sealed record TextNotePart(string Text = "", string? Path = null, byte[]? Image = null,
+    bool Bold = false, bool Italic = false, bool Underline = false, bool LineBreak = false);
 
 internal sealed class TextNoteStore(string directory)
 {

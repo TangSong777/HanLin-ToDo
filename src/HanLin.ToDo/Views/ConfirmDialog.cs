@@ -28,7 +28,7 @@ internal sealed class ConfirmDialog : Window
         Ui.ConfigureText(this);
         Title = title;
         if (noticeOnly || fromSettings)
-            Ui.SetTheme(new NoteTheme(), Resources);
+            Ui.SetTheme(new NoteTheme { ColorMode = Ui.ColorMode }, Resources);
 
         var heading = Ui.Heading(title, 15);
         var body = Ui.Text(message, 13, "MutedBrush");

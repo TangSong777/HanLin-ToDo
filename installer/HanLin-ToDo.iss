@@ -1,4 +1,5 @@
 #define HanLinProduct "ToDo"
+#define HanLinAppIcon "..\src\HanLin.ToDo\Assets\HanLin-ToDo.ico"
 #define MyAppName "寒淋待办"
 #define SetupIntroZh "把待办便签放在 Windows 桌面。升级便携版时，可以选择原来的程序文件夹。"
 #define SetupIntroEn "Keep your tasks on the Windows desktop. To upgrade a portable copy, select its existing folder."
@@ -23,7 +24,6 @@ VersionInfoVersion={#MyAppVersion}
 DefaultDirName={code:DefaultInstallDir}
 PrivilegesRequired=lowest
 OutputBaseFilename=HanLin-ToDo-Setup-{#MyAppVersion}
-SetupIconFile=..\src\HanLin.ToDo\Assets\HanLin-ToDo.ico
 UninstallDisplayIcon={app}\HanLin-ToDo.exe
 
 [Files]

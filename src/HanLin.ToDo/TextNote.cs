@@ -44,7 +44,7 @@ internal sealed class TextNote
                 Scale = state.Locked ? state.Scale ?? theme.Scale : theme.Scale
             }).Normalize(preserveSize: state.Pixels is not null)
         };
-        view = new TextNoteView(state.Title, state.Rtf);
+        view = new TextNoteView(state.Title, state.Rtf, state.Content);
         view.Apply(preferences);
         desktop = new DesktopSurface(view, preferences, savePlacements, id, WindowCaption, displayChangePending);
         saveTimer = new DispatcherTimer(DispatcherPriority.Background, view.Dispatcher)
@@ -154,17 +154,13 @@ internal sealed class TextNote
         saveTimer.Stop();
         if (!dirty)
             return true;
-        if (contentDirty)
-        {
-            byte[] rtf = view.Capture(out bool empty);
-            next = next with { Rtf = empty ? null : rtf };
-            state = state with { Rtf = next.Rtf };
-            contentDirty = false;
-        }
         try
         {
+            if (contentDirty)
+                next = next with { Content = view.Capture(), Rtf = null };
             store.Save(Id, next);
             state = next;
+            contentDirty = false;
             dirty = false;
             view.ShowNotice(null);
             return true;
