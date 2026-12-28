@@ -242,7 +242,16 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
             bool shortcut = e.Item is Forms.ToolStripMenuItem item && e.Text == item.ShortcutKeyDisplayString;
             string color = shortcut || !e.Item.Enabled ? "MutedBrush" : e.Item.Tag is "exit" ? "OverdueBrush" : "InkBrush";
             e.TextColor = Color(color, ItemSystemColor(e.Item));
-            base.OnRenderItemText(e);
+            var hint = e.Graphics.TextRenderingHint;
+            try
+            {
+                e.Graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                base.OnRenderItemText(e);
+            }
+            finally
+            {
+                e.Graphics.TextRenderingHint = hint;
+            }
         }
 
         protected override void OnRenderItemImage(Forms.ToolStripItemImageRenderEventArgs e)

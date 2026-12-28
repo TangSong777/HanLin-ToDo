@@ -1,36 +1,38 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Security;
-using System.Windows.Threading;
+using System.Globalization;
 
 namespace HanLin.ToDo;
 
 internal sealed class TextNote
 {
-    private readonly TextNoteStore store;
+    private readonly TextNoteSession session;
     private readonly TextNoteView view;
     private readonly DesktopSurface desktop;
-    private readonly DispatcherTimer saveTimer;
-    private TextNoteState state;
+    private TextNoteState State => session.State;
     private NotePreferences preferences;
-    private bool contentDirty;
-    private bool dirty;
 
     public Guid Id { get; }
-    public bool Visible => state.Visible;
-    public string Title => state.Title;
+    internal TextNoteView EditorView => view;
+    public bool Visible => State.Visible;
+    public TextNoteInfo Info => new(State.Title, State.Date!.Value, State.Archive);
+    public event Action? ArchiveRequested;
     public DesktopSurface Surface => desktop;
     public NotePlacement? DisplayPlacement => desktop.DisplayPlacement ??
         (preferences.Left is not null && preferences.Top is not null ? NotePlacement.From(preferences) : null);
-    public event Action<TextNote>? TitleChanged;
+    public event Action<TextNote>? InfoChanged;
+    public event Action<NoteColorMode>? ColorModeRequested
+    {
+        add => view.ColorModeRequested += value;
+        remove => view.ColorModeRequested -= value;
+    }
 
-    public TextNote(TextNoteStore store, Guid id, TextNoteState initial, NoteTheme theme, NotePlacement? placement,
+    public TextNote(TextNoteStore store, Guid id, TextNoteState initial, NoteWorkspace workspace, NoteTheme theme, NotePlacement? placement,
         Func<IReadOnlyList<DesktopSurface.PlacementUpdate>, bool> savePlacements, Func<IntPtr, bool>? displayChangePending = null)
     {
-        this.store = store;
         Id = id;
-        state = placement is null ? initial : initial with
+        initial = initial with { Date = initial.Date ?? DateOnly.FromDateTime(DateTime.Today) };
+        var state = placement is null ? initial : initial with
         {
             Left = placement.Left, Top = placement.Top, Width = placement.Width, Height = placement.Height,
             Pixels = placement.Pixels, Scale = placement.Scale
@@ -44,52 +46,45 @@ internal sealed class TextNote
                 Scale = state.Locked ? state.Scale ?? theme.Scale : theme.Scale
             }).Normalize(preserveSize: state.Pixels is not null)
         };
-        view = new TextNoteView(state.Title, state.Rtf, state.Content);
+        view = new TextNoteView(state.Title, state.Rtf, state.Content, id, state.BlockKeys, workspace);
         view.Apply(preferences);
+        session = new TextNoteSession(store, id, state, view.Dispatcher, view.Snapshot, view.ShowNotice);
+        view.Flush = session.Flush;
         desktop = new DesktopSurface(view, preferences, savePlacements, id, WindowCaption, displayChangePending);
-        saveTimer = new DispatcherTimer(DispatcherPriority.Background, view.Dispatcher)
-        {
-            Interval = TimeSpan.FromMilliseconds(450)
-        };
-        saveTimer.Tick += (_, _) => Flush();
-        view.Edited += () =>
-        {
-            contentDirty = true;
-            MarkDirty();
-        };
+        view.Edited += session.ContentChanged;
         view.CloseRequested += Close;
         desktop.CloseRequested += Close;
         view.SaveTitle = Rename;
+        view.SetInfo(Info);
+        view.ChangeDate = date => SaveInfo(State with { Date = date });
+        view.ArchiveRequested += () => ArchiveRequested?.Invoke();
         view.TopMostRequested += () =>
         {
-            state = state with { Pinned = !state.Pinned };
-            Apply(preferences with { Pinned = state.Pinned });
-            MarkDirty();
+            session.Update(State with { Pinned = !State.Pinned });
+            Apply(preferences with { Pinned = State.Pinned });
             view.FocusEditor();
         };
         view.LockRequested += () =>
         {
             desktop.EndDrag();
-            bool locked = !state.Locked;
-            state = state with
+            bool locked = !State.Locked;
+            session.Update(State with
             {
                 Locked = locked, Scale = locked ? preferences.Theme.Scale : null,
                 Width = preferences.Theme.Width, Height = preferences.Theme.Height
-            };
-            Apply(preferences with { Locked = state.Locked });
-            MarkDirty();
+            });
+            Apply(preferences with { Locked = State.Locked });
             view.FocusEditor();
         };
     }
 
-    public void RefreshDesktop() => desktop.SetVisible(Visible);
+    public void RefreshDesktop(bool windowsVisible = true) => desktop.SetVisible(windowsVisible && Visible);
 
     public void Show(bool focus = true)
     {
         if (!Visible)
         {
-            state = state with { Visible = true };
-            MarkDirty();
+            session.Update(State with { Visible = true });
         }
         RefreshDesktop();
         if (focus)
@@ -100,6 +95,13 @@ internal sealed class TextNote
         }
     }
 
+    internal bool Navigate(Guid block)
+    {
+        if (!view.CommitTitle(focusBody: false)) return false;
+        Show();
+        return view.Locate(block);
+    }
+
     public void EditTitle()
     {
         Show(focus: false);
@@ -107,19 +109,43 @@ internal sealed class TextNote
         view.BeginTitleEdit();
     }
 
-    private string WindowCaption => "寒淋待办 · " + state.Title;
+    private string WindowCaption => "寒淋待办 · " + State.Title;
 
     private bool Rename(string text)
     {
         string title = TextNoteState.NormalizeTitle(text);
-        if (title == state.Title)
-            return true;
-        dirty = true;
-        if (!Flush(state with { Title = title }))
+        var date = State.Date;
+        int separator = title.IndexOf('-');
+        if (separator > 0 && title[(separator + 1)..].Trim().Length > 0 &&
+            DateOnly.TryParseExact(title[..separator].Trim(), "yyyy.M.d",
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
+        {
+            date = parsed;
+            title = title[(separator + 1)..].Trim();
+        }
+        return SaveInfo(State with { Title = title, Date = date });
+    }
+
+    public bool ArchiveTo(string? category)
+    {
+        if (!view.CommitTitle(focusBody: false))
             return false;
-        view.SetTitle(title);
+        desktop.EndDrag();
+        if (!SaveInfo(State with { Archive = category, Visible = category is null && Visible }))
+            return false;
+        RefreshDesktop();
+        return true;
+    }
+
+    private bool SaveInfo(TextNoteState next)
+    {
+        if (next == State)
+            return true;
+        if (!session.Save(next))
+            return false;
+        view.SetInfo(Info);
         desktop.SetCaption(WindowCaption);
-        TitleChanged?.Invoke(this);
+        InfoChanged?.Invoke(this);
         return true;
     }
 
@@ -133,52 +159,27 @@ internal sealed class TextNote
         Theme = (theme with
         {
             Width = preferences.Theme.Width, Height = preferences.Theme.Height,
-            Scale = state.Locked ? preferences.Theme.Scale : theme.Scale
-        }).Normalize(preserveSize: state.Locked || theme.Scale == preferences.Theme.Scale)
+            Scale = State.Locked ? preferences.Theme.Scale : theme.Scale
+        }).Normalize(preserveSize: State.Locked || theme.Scale == preferences.Theme.Scale)
     };
 
     public bool PrepareForExit(bool recoverFocus = true)
     {
         desktop.EndDrag();
-        if (view.CommitTitle(focusBody: false) && Flush())
+        if (view.CommitTitle(focusBody: false) && session.Save(State))
             return true;
         if (recoverFocus)
             Show();
         return false;
     }
 
-    private bool Flush() => Flush(state);
-
-    private bool Flush(TextNoteState next)
-    {
-        saveTimer.Stop();
-        if (!dirty)
-            return true;
-        try
-        {
-            if (contentDirty)
-                next = next with { Content = view.Capture(), Rtf = null };
-            store.Save(Id, next);
-            state = next;
-            contentDirty = false;
-            dirty = false;
-            view.ShowNotice(null);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SecurityException)
-        {
-            view.ShowNotice("保存失败，内容还在。");
-            return false;
-        }
-    }
-
     public void ApplyPlacement(NotePlacement placement)
     {
-        state = state with
+        session.ApplyPlacement(State with
         {
             Left = placement.Left, Top = placement.Top, Width = placement.Width, Height = placement.Height,
             Pixels = placement.Pixels, Scale = placement.Scale
-        };
+        });
         Apply(placement.ApplyTo(preferences));
     }
 
@@ -189,27 +190,23 @@ internal sealed class TextNote
         desktop.Apply(next);
     }
 
-    private void MarkDirty()
-    {
-        dirty = true;
-        if (!saveTimer.IsEnabled)
-            saveTimer.Start();
-    }
-
     private void Close()
     {
         if (!Visible || !view.CommitTitle(focusBody: false))
             return;
         desktop.EndDrag();
-        dirty = true;
-        if (!Flush(state with { Visible = false }))
+        if (!session.Save(State with { Visible = false }))
             return;
         desktop.SetVisible(false);
     }
 
     public void Release()
     {
+        view.Edited -= session.ContentChanged;
+        view.CloseRequested -= Close;
+        desktop.CloseRequested -= Close;
+        view.Disconnect();
+        session.Dispose();
         desktop.Dispose();
-        saveTimer.Stop();
     }
 }

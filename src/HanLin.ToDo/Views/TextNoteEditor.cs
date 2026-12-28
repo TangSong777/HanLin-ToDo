@@ -1,0 +1,409 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Emoji.Wpf;
+using Markdig.Syntax.Inlines;
+using ICSharpCode.AvalonEdit;
+using ICSharpCode.AvalonEdit.Document;
+using System.Diagnostics;
+using System.ComponentModel;
+using ICSharpCode.AvalonEdit.Rendering;
+
+namespace HanLin.ToDo;
+
+internal sealed partial class TextNoteEditor : TextEditor
+{
+    private string? bodyFont;
+    private int lineGap;
+    internal bool UsesYueHei { get; private set; }
+
+    internal static FontFamily CreateReadingFont(FontFamily face, int size, int gap)
+    {
+        // Express the extra leading in ems so headings and zoom follow the body.
+        double spacing = (face.Source == NoteFonts.SourceHanSans ? 26.0 / 16 : face.LineSpacing) + (double)gap / size;
+        var family = new FontFamily
+        {
+            LineSpacing = spacing,
+            Baseline = face.Baseline + (spacing - face.LineSpacing) / 2
+        };
+        family.FamilyMaps.Add(new FontFamilyMap
+        {
+            Unicode = "0020-007E,00A0-024F,1E00-1EFF",
+            Target = "Times New Roman"
+        });
+        family.FamilyMaps.Add(new FontFamilyMap { Target = face.Source });
+        return family;
+    }
+
+    internal NoteTypography Typography { get; private set; }
+
+    internal void ApplyTypography(NoteTheme theme, NoteTypography typography, int? previewGap = null)
+    {
+        int gap = previewGap ?? theme.LineGap;
+        if (bodyFont != theme.Font || Typography != typography)
+        {
+            activeRow = null;
+            markup = null;
+        }
+        if (bodyFont != theme.Font || Typography.Size != typography.Size || lineGap != gap)
+        {
+            bodyFont = theme.Font;
+            lineGap = gap;
+            var face = Ui.Resolve(theme.Font);
+            UsesYueHei = Ui.IsYueHei(face);
+            FontFamily = CreateReadingFont(face, typography.Size, gap);
+            if (activeRow != null)
+                foreach (var border in activeRow.Children.OfType<Border>())
+                    if (border.Child is NoteTableCell cell) cell.FontFamily = FontFamily;
+        }
+        Typography = typography;
+        FontSize = typography.Body;
+        FontWeight = FontWeights.Normal;
+        TextArea.TextView.Redraw();
+    }
+
+    private readonly Func<TextNotePart, Action<string?>, FrameworkElement> displayAttachment;
+    internal TextNoteAttachmentCatalog Attachments { get; } = new();
+    internal bool SourceMode
+    {
+        get;
+        set
+        {
+            blockSelection = null;
+            activeRow = null;
+            field = value;
+        }
+    }
+    internal int TextLength => Document.TextLength;
+    private NoteMarkup? markup;
+    internal event Action<TextNotePart, Action<string?>, ContextMenuEventArgs>? FileMenuRequested;
+    internal event Action<TextNotePart>? FileOpenRequested;
+
+    public TextNoteEditor(Func<TextNotePart, Action<string?>, FrameworkElement> display)
+    {
+        displayAttachment = display;
+        WordWrap = true;
+        Background = Brushes.Transparent;
+        SetResourceReference(ForegroundProperty, "NoteTextBrush");
+        ClearValue(FontFamilyProperty);
+        ClearValue(FontSizeProperty);
+        Options.EnableHyperlinks = false;
+        TextArea.SelectionBorder = null;
+        TextArea.SetResourceReference(ICSharpCode.AvalonEdit.Editing.TextArea.SelectionBrushProperty, "NoteSelectionBrush");
+        TextArea.SelectionForeground = SystemParameters.HighContrast ? SystemColors.HighlightTextBrush : null;
+        Options.EnableEmailHyperlinks = false;
+        Options.AllowScrollBelowDocument = false;
+        Options.EnableTextDragDrop = false;
+        // AvalonEdit disables drops on the hit surface along with internal text dragging.
+        TextArea.AllowDrop = true;
+        TextArea.TextView.AllowDrop = true;
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        Document.UndoStack.SizeLimit = 96;
+        // AvalonEdit clips its own text layers inside the scroll viewport.
+        foreach (UIElement layer in TextArea.TextView.Layers)
+            RenderOptions.SetClearTypeHint(layer, ClearTypeHint.Enabled);
+        TextArea.TextView.ElementGenerators.Insert(0, new Objects(this));
+        TextArea.TextView.LineTransformers.Add(new Colors(this));
+        TextArea.TextView.QueryCursor += (_, args) =>
+        {
+            if (LinkAt(args.GetPosition(TextArea.TextView)) == null) return;
+            args.Cursor = Cursors.Hand;
+            args.Handled = true;
+        };
+        TextArea.TextView.MouseMove += (_, args) =>
+        {
+            if (args.LeftButton != MouseButtonState.Released) return;
+            var target = LinkAt(args.GetPosition(TextArea.TextView))?.Symbol;
+            if (!Equals(TextArea.TextView.ToolTip, target)) TextArea.TextView.ToolTip = target;
+        };
+        TextArea.ContextMenuOpening += (sender, args) =>
+        {
+            if (args.Handled || NoteTableCell.From(args.OriginalSource) != null || args.CursorLeft < 0 ||
+                LinkAt(Mouse.GetPosition(TextArea.TextView))?.Link is not { } link) return;
+            if (NoteTarget.TryParse(link.Url, out _)) return;
+            var edit = LinkEdit(link);
+            var label = NoteLink.Label(link);
+            if (NoteMarkdown.LocalPath(link.Url) is { } path)
+                FileMenuRequested?.Invoke(new TextNotePart(label, path), edit, args);
+            else if (!IsReadOnly && !link.IsImage)
+                TextNoteView.AddLinkEditItem(TextArea.ContextMenu, label, edit);
+        };
+        SetupSelection();
+        Document.Changed += (_, _) =>
+        {
+            ResetPress();
+            markup = null;
+
+            if (!writingCell) activeRow = null;
+        };
+        Document.UpdateFinished += (_, _) =>
+        {
+            // Recompute cross-line formatting once after a complete edit transaction.
+            if (!writingCell && !SourceMode) TextArea.TextView.Redraw();
+        };
+    }
+
+    private NoteMarkup.Mark? LinkAt(Point point)
+    {
+        var view = TextArea.TextView;
+        if (SourceMode || !view.VisualLinesValid || !new Rect(view.RenderSize).Contains(point) ||
+            view.GetPositionFloor(point + view.ScrollOffset) is not { } position) return null;
+        int offset = Document.GetOffset(position.Location);
+        return LineMarks(Document.GetLineByNumber(position.Line)).FirstOrDefault(mark =>
+            mark.Style == "link" && offset >= mark.Start && offset < mark.End);
+    }
+
+    internal System.Windows.Controls.TextBlock LinkLabel(string label, string target, Action activate)
+    {
+        var text = Ui.Text(label, FontSize, "NoteLinkBrush");
+        text.FontFamily = FontFamily;
+        text.BaselineOffset = TextArea.TextView.DefaultBaseline;
+        text.TextWrapping = TextWrapping.Wrap;
+        text.SetBinding(MaxWidthProperty, new System.Windows.Data.Binding(nameof(ActualWidth)) { Source = TextArea.TextView });
+        text.ToolTip = target;
+        OnClick(text, activate);
+        return text;
+    }
+
+    private FrameworkElement WebLink(NoteMarkup.Mark mark)
+    {
+        var link = mark.Link!;
+        return LinkLabel(NoteLink.Label(link), link.Url!, () => OpenLink(mark.Symbol));
+    }
+
+    internal void OpenLink(string? url)
+    {
+        if (NoteTarget.TryParse(url, out var target)) Follow(target);
+        else if (NoteMarkdown.LocalPath(url) is { } path)
+            FileOpenRequested?.Invoke(new TextNotePart(Path: path));
+        else if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
+        {
+            try { Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })?.Dispose(); }
+            catch (Win32Exception) { TextArea.TextView.ToolTip = "无法打开链接"; }
+        }
+    }
+
+    private UIElement Marker(NoteMarkup.Mark mark)
+    {
+        if (mark.Symbol == null)
+        {
+            // Even a line consisting entirely of hidden delimiters must have
+            // a normal baseline, otherwise its caret overlaps the previous row.
+            var view = TextArea.TextView;
+            var spacer = new Border { Width = 0, Height = view.DefaultLineHeight };
+            System.Windows.Controls.TextBlock.SetBaselineOffset(spacer, view.DefaultBaseline);
+            return spacer;
+        }
+        var symbol = Ui.Text(mark.Symbol, FontSize, "MutedBrush");
+        if (mark.Symbol is "☐" or "☑")
+        {
+            symbol.ToolTip = mark.Symbol == "☐" ? "标为完成" : "取消完成";
+            OnClick(symbol, () =>
+            {
+                if (!IsReadOnly) Document.Replace(mark.Start + 3, 1, mark.Symbol == "☐" ? "x" : " ");
+            });
+        }
+        return symbol;
+    }
+
+    public override void OnApplyTemplate()
+    {
+        base.OnApplyTemplate();
+        if (GetTemplateChild("PART_ScrollViewer") is ScrollViewer viewer)
+            viewer.SetResourceReference(StyleProperty, "NoteScroll");
+    }
+
+    public static async Task PrepareEmojiAsync(Dispatcher dispatcher)
+    {
+        await Task.Run(() =>
+        {
+            _ = EmojiData.MatchOne;
+            _ = EmojiData.Typeface;
+        }).ConfigureAwait(false);
+        if (!dispatcher.HasShutdownStarted)
+            await dispatcher.InvokeAsync(() => { _ = new EmojiInline { Text = "😀" }; }, DispatcherPriority.ApplicationIdle);
+    }
+
+    internal bool CanFormat(DocumentLine line) => SourceMode ||
+        (!Markup.IsCodeLine(line.LineNumber) && !Markup.Tables.ContainsKey(line.LineNumber));
+
+    internal bool ContinueList()
+    {
+        if (IsReadOnly || SelectionLength != 0) return false;
+        var line = Document.GetLineByOffset(CaretOffset);
+        string value = Document.GetText(line);
+        var match = Regex.Match(value, @"^(?<indent>[ \t]*)(?<marker>[-*+]|(?<number>[0-9]{1,9})[.)]|>)[ \t]+(?<task>\[[ xX]\][ \t]+)?");
+        if (!match.Success || CaretOffset < line.Offset + match.Length || Markup.IsCodeLine(line.LineNumber)) return false;
+        if (value.AsSpan(match.Length).Trim().IsEmpty)
+        {
+            Document.Remove(line.Offset, line.Length);
+            CaretOffset = line.Offset;
+            return true;
+        }
+        string marker = match.Groups["marker"].Value;
+        if (int.TryParse(match.Groups["number"].Value, out int n))
+            marker = (n + 1).ToString() + marker[^1];
+        string prefix = match.Groups["indent"].Value + marker + " ";
+        if (match.Groups["task"].Success) prefix += "[ ] ";
+        var insertion = TextUtilities.GetNewLineFromDocument(Document, line.LineNumber) + prefix;
+        int offset = CaretOffset;
+        Document.Insert(offset, insertion);
+        CaretOffset = offset + insertion.Length;
+        TextArea.Caret.BringCaretToView();
+        return true;
+    }
+
+    private NoteMarkup Markup => markup ??= new NoteMarkup(Document);
+
+    private IEnumerable<NoteMarkup.Mark> LineMarks(DocumentLine line) =>
+        SourceMode ? [] : Markup.ForLine(line);
+
+    private sealed class Colors(TextNoteEditor owner) : DocumentColorizingTransformer
+    {
+        protected override void ColorizeLine(DocumentLine line)
+        {
+            foreach (var mark in owner.LineMarks(line))
+            {
+                if (mark.End <= mark.Start) continue;
+                ChangeLinePart(mark.Start, mark.End, element =>
+                {
+                    var props = element.TextRunProperties;
+                    var face = props.Typeface;
+                    switch (mark.Style)
+                    {
+                        case "bold":
+                            props.SetTypeface(new Typeface(face.FontFamily, face.Style, FontWeights.Bold, face.Stretch));
+                            break;
+                        case "italic":
+                            props.SetTypeface(new Typeface(face.FontFamily, FontStyles.Italic, face.Weight, face.Stretch));
+                            break;
+                        case "code":
+                            props.SetBackgroundBrush((Brush)owner.FindResource("NoteInlineBrush"));
+                            break;
+                        case "link":
+                            props.SetForegroundBrush((Brush)owner.FindResource("NoteLinkBrush"));
+                            break;
+                        case "underline":
+                            props.SetTextDecorations(TextDecorations.Underline);
+                            break;
+                        case "strike":
+                            props.SetTextDecorations(TextDecorations.Strikethrough);
+                            break;
+                        case "quote":
+                        case "marker":
+                            props.SetForegroundBrush((Brush)owner.FindResource("MutedBrush"));
+                            break;
+                        default:
+                            props.SetFontRenderingEmSize(owner.Typography.Heading(mark.Style));
+                            // SimSun has no bold face. Only explicit emphasis should synthesize bold.
+                            if (owner.bodyFont != NoteFonts.SimSun && !owner.UsesYueHei)
+                            {
+                                var weight = owner.bodyFont == NoteFonts.SourceHanSans && Ui.HasSourceHanSans
+                                    ? FontWeights.SemiBold : FontWeights.Bold;
+                                props.SetTypeface(new Typeface(face.FontFamily, face.Style, weight, face.Stretch));
+                            }
+                            break;
+                    }
+                });
+            }
+        }
+    }
+
+    private Action<string?> LinkEdit(LinkInline link)
+    {
+        int start = link.Span.Start;
+        string source = Document.GetText(start, link.Span.Length);
+        var syntax = NoteLink.From(link, Document);
+        var version = Document.Version;
+        return value =>
+        {
+            if (Document.Version != version) return;
+            string replacement = value == null ? "" : NoteTarget.TryParse(link.Url, out var target)
+                ? target.Markdown(value, "?fixed") : syntax.Prefix + NoteLink.Escape(value) + syntax.Suffix;
+            ReplaceLink(start, source, replacement);
+        };
+    }
+
+    private void ReplaceLink(int offset, string source, string replacement)
+    {
+        if (IsReadOnly || offset + source.Length > TextLength ||
+            Document.GetText(offset, source.Length) != source) return;
+        Document.Replace(offset, source.Length, replacement);
+        Select(offset + replacement.Length, 0);
+        TextArea.Focus();
+    }
+
+    private sealed class Objects(TextNoteEditor owner) : VisualLineElementGenerator
+    {
+        private readonly SortedDictionary<int, (int Length, Func<UIElement> Create)> objects = new();
+        public override void StartGeneration(ITextRunConstructionContext context)
+        {
+            base.StartGeneration(context);
+            objects.Clear();
+            var line = context.VisualLine.FirstDocumentLine;
+            if (!owner.SourceMode && owner.Markup.Tables.TryGetValue(line.LineNumber, out var table))
+            {
+                objects[line.Offset] = (line.Length, () => NoteTableView.Create(table, owner, line));
+                return;
+            }
+            string value = context.Document.GetText(line);
+            foreach (Match match in TextNoteAttachmentCatalog.Token.Matches(value))
+                if (owner.Attachments.TryGet(match.Value, out var part))
+                    objects[line.Offset + match.Index] = (match.Length, () => owner.displayAttachment(part,
+                        value =>
+                        {
+                            if (line.IsDeleted || match.Index + match.Length > line.Length) return;
+                            var token = value == null ? "" : owner.Attachments.Add(part with { Text = value });
+                            owner.ReplaceLink(line.Offset + match.Index, match.Value, token);
+                        }));
+            foreach (Match match in EmojiData.MatchOne.Matches(value))
+                objects[line.Offset + match.Index] = (match.Length, () =>
+                {
+                    var block = new System.Windows.Controls.TextBlock { FontSize = owner.FontSize };
+                    block.Inlines.Add(new EmojiInline { Text = match.Value, Foreground = Brushes.Black });
+                    return block;
+                });
+            foreach (var mark in owner.LineMarks(line))
+            {
+                if (mark.Style == "marker" && mark.End > mark.Start)
+                    objects[mark.Start] = (mark.End - mark.Start, () => owner.Marker(mark));
+            }
+            foreach (var mark in owner.LineMarks(line))
+            {
+                if (mark.Link is not { IsImage: false } link || link.Span.Length != mark.End - mark.Start) continue;
+                // One visual column for the entire link, including its hidden target.
+                // The document still owns the original Markdown for source mode and undo.
+                if (NoteTarget.TryParse(link.Url, out _))
+                    objects[mark.Start] = (link.Span.Length, () => owner.ReferenceView(link));
+                else if (NoteMarkdown.LocalPath(link.Url) is { } path)
+                    objects[mark.Start] = (link.Span.Length, () => owner.displayAttachment(
+                        new TextNotePart(NoteLink.Label(link), path), owner.LinkEdit(link)));
+                else if (!string.IsNullOrEmpty(link.Url))
+                    objects[mark.Start] = (link.Span.Length, () => owner.WebLink(mark));
+            }
+        }
+
+        public override int GetFirstInterestedOffset(int startOffset)
+        {
+            foreach (int offset in objects.Keys)
+                if (offset >= startOffset) return offset;
+            return -1;
+        }
+
+        public override VisualLineElement ConstructElement(int offset)
+        {
+            var item = objects[offset];
+            var inline = item.Create();
+            RenderOptions.SetClearTypeHint(inline, ClearTypeHint.Enabled);
+            return new InlineObjectElement(item.Length, inline);
+        }
+    }
+}

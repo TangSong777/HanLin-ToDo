@@ -38,6 +38,8 @@ internal sealed class SettingsWindow : Window
     private int displayedWidth;
     private int displayedHeight;
     private int displayedScale;
+    internal int? PreviewGap { get; private set; }
+    internal event Action<int?>? LineGapChanged;
 
     public SettingsWindow(NotePreferences preferences, bool startWithWindows, string currentDirectory, string? defaultDirectory,
         Action openTasks, Action openFolder, Func<NotePreferences, bool, string, string?> save,
@@ -90,6 +92,7 @@ internal sealed class SettingsWindow : Window
         displayedWidth = theme.Width;
         displayedHeight = theme.Height;
         displayedScale = theme.Scale;
+        var typography = SettingsChrome.Group(appearance, "字体和间距");
         var geometry = SettingsChrome.Group(appearance, "尺寸和比例");
         var dimensions = TwoColumns();
         width = AddDimension(dimensions, "宽度（DIP）", theme.Width, 0);
@@ -109,15 +112,33 @@ internal sealed class SettingsWindow : Window
         accent = ColorField(colorRow, "主色", theme.Accent, 0);
         surface = ColorField(colorRow, "底色", theme.Surface, 2);
         colors.Children.Add(colorRow);
-        var typography = SettingsChrome.Group(appearance, "字体和间距");
         var typefaces = TwoColumns();
-        string yueHei = Ui.HasYueHei ? "悦黑体" : "悦黑体（本机未安装）";
-        font = AddFont(typefaces, "正文字体", FontIndex(theme.Font), 0, "微软雅黑", "宋体", yueHei);
-        titleFont = AddFont(typefaces, "标题字体", TitleIndex(theme.TitleFont), 2, "微软雅黑", "宋体", yueHei);
+        string yueHei = Ui.HasYueHei ? "悦黑常规体" : "悦黑常规体（本机未安装）";
+        string hanSans = Ui.HasSourceHanSans ? "思源黑体" : "思源黑体（本机未安装）";
+        font = AddFont(typefaces, "正文字体", FontIndex(theme.Font), 0, "微软雅黑", "宋体", yueHei, hanSans);
+        titleFont = AddFont(typefaces, "标题字体", TitleIndex(theme.TitleFont), 2, "微软雅黑", "宋体", yueHei, hanSans);
         typography.Children.Add(typefaces);
-        size = Scale(typography, "正文字号", theme.Size, 13, 22, " px");
+        size = Scale(typography, "正文字号", theme.Size, 13, 22, " 磅", format: NoteTypography.Points);
+        var gap = Scale(typography, "便签行距", theme.LineGap, 0, NoteTheme.MaximumLineGap, " px");
+        var sample = Ui.Text("今天的阅读笔记\n把想法记下来，留给明天。", brush: "InkBrush");
+        sample.Margin = new Thickness(80, 4, 0, 3);
+        typography.Children.Add(sample);
+        void UpdateSample()
+        {
+            sample.FontFamily = TextNoteEditor.CreateReadingFont(Ui.Resolve(SelectedBodyFont), (int)size.Value, (int)gap.Value);
+            sample.FontSize = size.Value;
+        }
+        UpdateSample();
+        font.SelectionChanged += UpdateSample;
+        size.ValueChanged += (_, _) => UpdateSample();
+        gap.ValueChanged += (_, _) =>
+        {
+            UpdateSample();
+            PreviewGap = (int)gap.Value;
+            LineGapChanged?.Invoke(PreviewGap);
+        };
         radius = Scale(typography, "圆角", theme.Radius, 0, 24, " px");
-        padding = Scale(typography, "行间留白", theme.Padding, 2, 14, " px");
+        padding = Scale(typography, "清单行留白", theme.Padding, 2, 14, " px");
 
         var desktop = SettingsChrome.Group(general, "桌面和便签");
         startup = AddCheck(desktop, "登录 Windows 后自动显示便签", startWithWindows);
@@ -169,6 +190,16 @@ internal sealed class SettingsWindow : Window
         var product = SettingsChrome.Group(about, "寒淋待办");
         string? version = Assembly.GetExecutingAssembly().GetName().Version?.ToString(3);
         product.Children.Add(Ui.Text($"版本 {version}", 13, "MutedBrush"));
+        using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("ThirdPartyNotices"))
+        {
+            if (stream is not null)
+            {
+                using var reader = new StreamReader(stream);
+                var notices = Ui.Text(reader.ReadToEnd(), 12, "MutedBrush");
+                notices.TextWrapping = TextWrapping.Wrap;
+                product.Children.Add(new Expander { Header = "编辑器第三方许可", Content = notices });
+            }
+        }
         var shortcuts = SettingsChrome.Group(about, "快捷键");
         shortcuts.Children.Add(new TextBlock
         {
@@ -205,16 +236,13 @@ internal sealed class SettingsWindow : Window
                 Accent = accent.Text.Trim(),
                 Surface = surface.Text.Trim(),
                 ColorMode = (NoteColorMode)colorMode.SelectedIndex,
-                Font = font.SelectedIndex switch
-                {
-                    1 => NoteFonts.SimSun,
-                    2 => NoteFonts.YueHei,
-                    _ => NoteFonts.YaHei
-                },
+                Font = SelectedBodyFont,
+                LineGap = (int)gap.Value,
                 TitleFont = titleFont.SelectedIndex switch
                 {
                     1 => NoteTitleFont.SimSun,
                     2 => NoteTitleFont.YueHei,
+                    3 => NoteTitleFont.SourceHanSans,
                     _ => NoteTitleFont.YaHei
                 },
                 Size = (int)size.Value,
@@ -383,7 +411,8 @@ internal sealed class SettingsWindow : Window
         {
             new FontFamily(NoteFonts.YaHei),
             new FontFamily(NoteFonts.SimSun),
-            Ui.Resolve(NoteFonts.YueHei)
+            Ui.Resolve(NoteFonts.YueHei),
+            Ui.Resolve(NoteFonts.SourceHanSans)
         };
         var picker = new FontPicker(options, families, index) { Margin = new Thickness(0, 3, 0, 0) };
         picker.AutomationName(label);
@@ -406,10 +435,19 @@ internal sealed class SettingsWindow : Window
         return input;
     }
 
+    private string SelectedBodyFont => font.SelectedIndex switch
+    {
+        1 => NoteFonts.SimSun,
+        2 => NoteFonts.YueHei,
+        3 => NoteFonts.SourceHanSans,
+        _ => NoteFonts.YaHei
+    };
+
     private static int FontIndex(string font) => font switch
     {
         NoteFonts.SimSun => 1,
         NoteFonts.YueHei => 2,
+        NoteFonts.SourceHanSans => 3,
         _ => 0
     };
 
@@ -417,6 +455,7 @@ internal sealed class SettingsWindow : Window
     {
         NoteTitleFont.SimSun => 1,
         NoteTitleFont.YueHei => 2,
+        NoteTitleFont.SourceHanSans => 3,
         _ => 0
     };
 
@@ -481,7 +520,8 @@ internal sealed class SettingsWindow : Window
         return input;
     }
 
-    private static Slider Scale(Panel fields, string label, int initial, int minimum, int maximum, string unit, int step = 1)
+    private static Slider Scale(Panel fields, string label, int initial, int minimum, int maximum, string unit, int step = 1,
+        Func<double, double>? format = null)
     {
         var row = new DockPanel { Margin = new Thickness(0, 7, 0, 0) };
         var title = Ui.Text(label, 13, "InkBrush");
@@ -489,8 +529,9 @@ internal sealed class SettingsWindow : Window
         title.VerticalAlignment = VerticalAlignment.Center;
         DockPanel.SetDock(title, Dock.Left);
         row.Children.Add(title);
-        var amount = Ui.Text(initial.ToString(CultureInfo.InvariantCulture) + unit, 13, "MutedBrush");
-        amount.Width = 43;
+        string Display(double value) => (format?.Invoke(value) ?? value).ToString("0.##", CultureInfo.InvariantCulture) + unit;
+        var amount = Ui.Text(Display(initial), 13, "MutedBrush");
+        amount.Width = format is null ? 43 : 65;
         amount.TextAlignment = TextAlignment.Right;
         amount.VerticalAlignment = VerticalAlignment.Center;
         DockPanel.SetDock(amount, Dock.Right);
@@ -501,7 +542,7 @@ internal sealed class SettingsWindow : Window
             TickFrequency = step, IsSnapToTickEnabled = true, SmallChange = step
         };
         slider.SetResourceReference(StyleProperty, "SettingsSlider");
-        slider.ValueChanged += (_, _) => amount.Text = ((int)slider.Value).ToString(CultureInfo.InvariantCulture) + unit;
+        slider.ValueChanged += (_, _) => amount.Text = Display(slider.Value);
         slider.AutomationName(label);
         row.Children.Add(slider);
         fields.Children.Add(row);

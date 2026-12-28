@@ -26,7 +26,7 @@ internal sealed partial class NoteView
 
     private void AddInlineAttachments(StackPanel content, TodoFile[] files, string[] links)
     {
-        var title = Ui.Text("附件", 11, "MutedBrush");
+        var title = Label("附件", 11, "MutedBrush");
         title.Margin = new Thickness(0, content.Children.Count > 0 ? 8 : 0, 0, 2);
         content.Children.Add(title);
         foreach (var file in files)
@@ -40,7 +40,7 @@ internal sealed partial class NoteView
         void AddFile(string name, string path, bool web = false)
         {
             bool exists = web || File.Exists(path);
-            var label = Ui.Text(name, Math.Max(12, settings.Theme.Size - 1), exists ? "InkBrush" : "OverdueBrush");
+            var label = Ui.Text(name, TypeSizes.Secondary, exists ? "InkBrush" : "OverdueBrush");
             label.TextWrapping = TextWrapping.Wrap;
             var glyph = Ui.Glyph("paperclip");
             glyph.Width = glyph.Height = 11;

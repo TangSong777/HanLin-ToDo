@@ -81,6 +81,7 @@ internal static class DesktopDock
             int direction = leading ? -1 : 1;
             int snapDistance = DesktopSnap.SnapDistance(Panes[0].Scale);
             var aligned = new List<int>();
+            AddEdgeAlignments(aligned, area, alongX, leading);
             var sizeStops = new List<SizeStop>();
             foreach (var reference in references)
             {
@@ -178,6 +179,7 @@ internal static class DesktopDock
             }
 
             var alignmentPositions = new List<int>();
+            AddEdgeAlignments(alignmentPositions, area, alongX, leading);
             if (!localDivider)
                 foreach (var join in Joins)
                     if (join.AlongX == alongX && join.At != at && (join.From == to || join.To == from))

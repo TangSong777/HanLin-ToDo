@@ -14,11 +14,9 @@ internal static class SettingsChrome
         surface.SizeChanged += (_, args) => content.Clip =
             new RectangleGeometry(new Rect(args.NewSize), 9, 9);
         RenderOptions.SetClearTypeHint(surface, ClearTypeHint.Enabled);
-        return new Border
-        {
-            CornerRadius = new(11), Padding = new(2), Child = surface,
-            Background = SystemParameters.HighContrast ? SystemColors.WindowTextBrush : Ui.Brush(Ui.ColorFrom("#A77A72"))
-        };
+        var frame = new Border { CornerRadius = new(11), Padding = new(2), Child = surface };
+        frame.SetResourceReference(Border.BackgroundProperty, "WindowOutlineBrush");
+        return frame;
     }
 
     internal static Border Header(Window window, string title, Action dismiss)

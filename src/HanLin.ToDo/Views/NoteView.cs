@@ -30,8 +30,8 @@ internal sealed partial class NoteView : DesktopNoteView
     private readonly StackPanel taskList = new() { Margin = new Thickness(11, 2, 11, 6) };
     private readonly StackPanel pending = new();
     private readonly StackPanel completed = new();
-    private readonly TextBlock notice = Ui.Text("", StatusTextSize, "OverdueBrush");
-    private readonly TextBlock taskCount = Ui.Text("", StatusTextSize, "MutedBrush");
+    private readonly TextBlock notice = Label("", 12, "OverdueBrush");
+    private readonly TextBlock taskCount = Label("", 12, "MutedBrush");
     private TodoSnapshot snapshot = new("", []);
     private NotePreferences settings = new();
     private CaptureWindow? editWindow;
@@ -110,6 +110,7 @@ internal sealed partial class NoteView : DesktopNoteView
         });
         taskList.Children.Add(completedButton);
         taskList.Children.Add(completed);
+        RenderOptions.SetClearTypeHint(taskList, ClearTypeHint.Enabled);
         taskScroll = new ScrollViewer
         {
             Style = (Style)Application.Current.FindResource("NoteScroll"),
@@ -196,7 +197,7 @@ internal sealed partial class NoteView : DesktopNoteView
         var button = Ui.Button(title, toggle);
         button.HorizontalAlignment = HorizontalAlignment.Left;
         button.SetResourceReference(Control.ForegroundProperty, "MutedBrush");
-        button.FontSize = 13;
+        button.SetResourceReference(Control.FontSizeProperty, "NoteSize13");
         button.Margin = new Thickness(0, 3, 0, 0);
         return button;
     }
@@ -226,13 +227,19 @@ internal sealed partial class NoteView : DesktopNoteView
         settings = preferences;
         NoteTheme theme = preferences.Theme;
         ApplyAppearance(preferences);
-        if (previous.Theme.Size != theme.Size || previous.Theme.Padding != theme.Padding)
-            UpdateTextNoteLayout();
-        if (!initialized || previous.ShowCompleted != settings.ShowCompleted || previous.TaskView != settings.TaskView
-            || previous.Sort != settings.Sort
-            || previous.Theme.Size != theme.Size || previous.Theme.Padding != theme.Padding)
+        if (!initialized || previous.Theme.Size != theme.Size || previous.Theme.Scale != theme.Scale
+            || previous.Theme.Padding != theme.Padding)
+            RefreshTypography(theme);
+        else if (previous.ShowCompleted != settings.ShowCompleted || previous.TaskView != settings.TaskView
+            || previous.Sort != settings.Sort)
             Render();
         initialized = true;
+    }
+
+    protected override void RefreshTypography(NoteTheme theme)
+    {
+        UpdateTextNoteLayout();
+        Render();
     }
 
     public void UpdateTasks(TodoSnapshot next)
@@ -360,7 +367,7 @@ internal sealed partial class NoteView : DesktopNoteView
         LabelGroup(pendingButton, "待办", remaining.Length, pendingExpanded);
         if (pendingExpanded && remaining.Length == 0)
         {
-            var empty = Ui.Text(query.Length == 0 ? "暂无待办" : "没有匹配的待办", 13, "MutedBrush");
+            var empty = Label(query.Length == 0 ? "暂无待办" : "没有匹配的待办", 13, "MutedBrush");
             empty.Margin = new Thickness(6, 12, 6, 10);
             pending.Children.Add(empty);
         }
@@ -379,13 +386,13 @@ internal sealed partial class NoteView : DesktopNoteView
                 completed.Children.Add(MakeRow(item));
             if (recent.Length < finished.Length)
             {
-                var hint = Ui.Text("仅显示最近 " + CompletedRowLimit + " 条已完成，共 " + finished.Length + " 条。", 11, "MutedBrush");
+                var hint = Label("仅显示最近 " + CompletedRowLimit + " 条已完成，共 " + finished.Length + " 条。", 11, "MutedBrush");
                 hint.Margin = new Thickness(6, 2, 6, 6);
                 completed.Children.Add(hint);
             }
             if (finished.Length == 0)
             {
-                var empty = Ui.Text(query.Length == 0 ? "暂无已完成待办" : "没有匹配的已完成待办", 13, "MutedBrush");
+                var empty = Label(query.Length == 0 ? "暂无已完成待办" : "没有匹配的已完成待办", 13, "MutedBrush");
                 empty.Margin = new Thickness(6, 4, 6, 7);
                 completed.Children.Add(empty);
             }
@@ -406,7 +413,7 @@ internal sealed partial class NoteView : DesktopNoteView
         target.Focus();
     }
 
-    private Thickness RowHeaderMargin => new(0, settings.Theme.Padding, 0, settings.Theme.Padding);
+    private Thickness RowHeaderMargin => new(0, settings.Theme.Padding * TypeSizes.Scale / 100.0, 0, settings.Theme.Padding * TypeSizes.Scale / 100.0);
 
     private Grid CreateRowHeader()
     {
@@ -443,7 +450,7 @@ internal sealed partial class NoteView : DesktopNoteView
         var heading = new DetailHeading(item) { Padding = RowTitlePadding, Child = text };
         Grid.SetColumn(heading, 2);
         grid.Children.Add(heading);
-        var title = Ui.Text(item.Title, settings.Theme.Size, item.Done ? "MutedBrush" : "InkBrush");
+        var title = Ui.Text(item.Title, TypeSizes.Body, item.Done ? "MutedBrush" : "InkBrush");
         title.TextWrapping = TextWrapping.Wrap;
         if (item.Done)
             title.TextDecorations = TextDecorations.Strikethrough;
@@ -455,7 +462,7 @@ internal sealed partial class NoteView : DesktopNoteView
             string date = due.Date == DateOnly.FromDateTime(lastRender) ? "今天" : due.Date.ToString("MM/dd", CultureInfo.InvariantCulture);
             if (due.Time is { } clock)
                 date += " " + clock.ToString("HH:mm", CultureInfo.InvariantCulture);
-            var time = Ui.Text(overdue ? "逾期 · " + date : date, Math.Max(12, settings.Theme.Size - 3),
+            var time = Ui.Text(overdue ? "逾期 · " + date : date, TypeSizes.Detail,
                 overdue ? "OverdueBrush" : "MutedBrush");
             if (overdue)
             {
@@ -477,7 +484,7 @@ internal sealed partial class NoteView : DesktopNoteView
         var metadata = TaskSummary(item);
         if (metadata.Length > 0)
         {
-            var extra = Ui.Text(metadata, Math.Max(11, settings.Theme.Size - 4), "MutedBrush");
+            var extra = Ui.Text(metadata, TypeSizes.Summary, "MutedBrush");
             extra.TextWrapping = TextWrapping.Wrap;
             text.Children.Add(extra);
         }
@@ -650,9 +657,9 @@ internal sealed partial class NoteView : DesktopNoteView
                 foreach (var entry in entries)
                 {
                     var field = new StackPanel { Margin = new Thickness(0, content.Children.Count == 0 ? 0 : 6, 0, 0) };
-                    field.Children.Add(SelectableInfoText(item, "补充信息名称", entry.Name, 11, "MutedBrush"));
+                    field.Children.Add(SelectableInfoText(item, "补充信息名称", entry.Name, TypeSizes.At(8.25), "MutedBrush"));
                     var value = SelectableInfoText(item, "补充信息内容：" + entry.Name,
-                        entry.Value, Math.Max(12, settings.Theme.Size - 1), "InkBrush");
+                        entry.Value, TypeSizes.Secondary, "InkBrush");
                     value.Margin = new Thickness(0, 1, 0, 0);
                     field.Children.Add(value);
                     content.Children.Add(field);
@@ -660,7 +667,7 @@ internal sealed partial class NoteView : DesktopNoteView
                 if (files.Length + links.Length > 0)
                     AddInlineAttachments(content, files, links);
                 if (content.Children.Count == 0)
-                    content.Children.Add(Ui.Text("暂无补充信息或附件", 12, "MutedBrush"));
+                    content.Children.Add(Label("暂无补充信息或附件", 12, "MutedBrush"));
                 panel.Child = content;
             }
             panel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
@@ -762,6 +769,14 @@ internal sealed partial class NoteView : DesktopNoteView
             if (before.Any(old => old.Done != item.Done))
                 Ui.Bounce(row.Check);
         }
+    }
+
+    internal bool EditLinkedTask(Guid id)
+    {
+        var match = snapshot.Items.FirstOrDefault(item => Guid.TryParse(item.Details.Id, out var key) && key == id);
+        if (match == null || editWindow != null) return false;
+        BeginEdit(match);
+        return editWindow != null;
     }
 
     private void BeginEdit(TodoItem item)

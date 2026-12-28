@@ -1,0 +1,162 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.RegularExpressions;
+using HtmlAgilityPack;
+
+namespace HanLin.ToDo;
+
+internal static class NoteMarkdown
+{
+    internal static bool IsFilePath(string path) => path.Length > 0 && Path.IsPathFullyQualified(path)
+        && !path.StartsWith(@"\\.\", StringComparison.Ordinal) && !path.StartsWith(@"\\?\", StringComparison.Ordinal);
+
+    internal static string? LocalPath(string? target)
+    {
+        if (string.IsNullOrWhiteSpace(target)) return null;
+        if (target.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!Uri.TryCreate(target, UriKind.Absolute, out var uri) || !uri.IsFile) return null;
+            target = uri.LocalPath;
+        }
+        else
+        {
+            if (target.Length >= 4 && target[0] == '/' && target[2] == ':')
+                target = target[1..];
+            if (!Path.IsPathFullyQualified(target)) return null;
+            if (!target.Contains('\\')) target = Uri.UnescapeDataString(target);
+        }
+        target = target.Replace('/', '\\');
+        return IsFilePath(target) ? target : null;
+    }
+
+    private static string Link(string label, string value)
+    {
+        var target = HtmlEntity.DeEntitize(value).Trim();
+        if (LocalPath(target) is { } path && Uri.TryCreate(path, UriKind.Absolute, out var uri))
+            return $"[{label}](<{uri.AbsoluteUri}>)";
+        return $"[{label}]({target})";
+    }
+
+    public static string Paste(string text, string? html)
+    {
+        if (!string.IsNullOrEmpty(html))
+        {
+            const string start = "<!--StartFragment-->";
+            int first = html.IndexOf(start, StringComparison.OrdinalIgnoreCase);
+            int end = html.IndexOf("<!--EndFragment-->", StringComparison.OrdinalIgnoreCase);
+            if (first >= 0 && end >= first + start.Length)
+                html = html[(first + start.Length)..end];
+            var doc = new HtmlDocument();
+            doc.LoadHtml(html);
+            var root = doc.DocumentNode.SelectSingleNode("//body") ?? doc.DocumentNode;
+            if (root.Descendants().Any(n => n.Name is "h1" or "h2" or "h3" or "h4" or "h5" or "h6"
+                or "strong" or "b" or "li" or "pre" or "blockquote" or "em" or "a" or "table" or "del" or "s" or "u"))
+            {
+                var converted = FromHtml(root, 0);
+                if (!string.IsNullOrWhiteSpace(converted))
+                    text = converted;
+            }
+        }
+
+        var result = new List<string>();
+        string? fence = null;
+        foreach (string line in text.ReplaceLineEndings("\n").Split('\n'))
+        {
+            string left = line.TrimStart();
+            if (fence != null)
+            {
+                result.Add(line);
+                if (left.StartsWith(fence, StringComparison.Ordinal) && left.TrimEnd(fence[0], ' ').Length == 0)
+                    fence = null;
+                continue;
+            }
+            if (left.StartsWith("~~~") || left.StartsWith("```"))
+                fence = new string(left[0], left.TakeWhile(ch => ch == left[0]).Count());
+            if (left.Length == 0)
+            {
+                if (result.Count > 0 && result[^1] != "")
+                    result.Add("");
+                continue;
+            }
+            if (line.StartsWith("    ") || line.StartsWith('\t') || line.Contains('`') || fence != null)
+            {
+                result.Add(line);
+                continue;
+            }
+            var clean = left.Replace('\u00a0', ' ').Replace("\u200b", "").Trim();
+            if (clean.Contains("](") || clean.Contains("://"))
+            {
+                result.Add(line.TrimEnd());
+                continue;
+            }
+            clean = Regex.Replace(clean, @"[ 　]{2,}", " ");
+            clean = Regex.Replace(clean, @"(?<=[\u3400-\u9fff]) (?=[\u3400-\u9fff])", "");
+            if (Regex.IsMatch(clean, @"^(?:[-+*>]|\d+[.)])\s"))
+                clean = line[..(line.Length - left.Length)] + clean;
+            if (line.EndsWith("  ", StringComparison.Ordinal))
+                clean += "  ";
+            result.Add(clean);
+        }
+        if (result.Count > 0 && result[^1] == "")
+            result.RemoveAt(result.Count - 1);
+        return NoteLink.RepairFileLinks(string.Join(Environment.NewLine, result));
+    }
+
+    private static string FromHtml(HtmlNode node, int depth)
+    {
+        if (depth > 80 || node.Name is "script" or "style" or "head" or "#comment")
+            return "";
+        if (node is HtmlTextNode text)
+            return Regex.Replace(HtmlEntity.DeEntitize(text.Text), @"\s+", " ");
+        if (node.Name == "pre")
+        {
+            var code = HtmlEntity.DeEntitize(node.InnerText);
+            string fence = code.Contains("```") ? "~~~" : "```";
+            return $"\n{fence}\n{code.TrimEnd('\r','\n')}\n{fence}\n";
+        }
+        if (node.Name == "table")
+        {
+            var rows = node.SelectNodes("./thead/tr|./tbody/tr|./tr|./tfoot/tr");
+            if (rows == null) return "";
+            string Cell(HtmlNode cell)
+            {
+                var value = string.Concat(cell.ChildNodes.Select(child => FromHtml(child, depth + 1)));
+                return value.Trim().ReplaceLineEndings("<br>").Replace("|", "\\|");
+            }
+            var values = rows.Select(row => row.ChildNodes.Where(cell => cell.Name is "td" or "th")
+                .Select(Cell).ToArray()).Where(row => row.Length > 0).ToList();
+            if (values.Count == 0) return "";
+            int width = values.Max(row => row.Length);
+            string Row(string[] cells) => "| " + string.Join(" | ",
+                Enumerable.Range(0, width).Select(i => i < cells.Length ? cells[i] : "")) + " |";
+            var lines = values.Select(Row).ToList();
+            lines.Insert(1, Row(Enumerable.Repeat("---", width).ToArray()));
+            return "\n\n" + string.Join("\n", lines) + "\n\n";
+        }
+        var inner = string.Concat(node.ChildNodes.Select(child => FromHtml(child, depth + 1)));
+        var trimmed = inner.Trim();
+        if (node.Name is "h1" or "h2" or "h3" or "h4" or "h5" or "h6")
+            return "\n" + new string('#', node.Name[1] - '0') + " " + trimmed + "\n";
+        if (node.Name == "li")
+        {
+            var indent = new string(' ', 2 * node.Ancestors("li").Count());
+            var marker = node.ParentNode.Name == "ol" ? "1. " : "- ";
+            return "\n" + indent + marker + trimmed + "\n";
+        }
+        return node.Name switch
+        {
+            "s" or "del" => $"~~{trimmed}~~",
+            "u" => $"<u>{trimmed}</u>",
+            "br" => "\n",
+            "div" or "p" => inner + "\n",
+            "b" or "strong" when trimmed.Length > 0 => $"**{trimmed}**",
+            "i" or "em" when trimmed.Length > 0 => $"*{trimmed}*",
+            "code" => $"`{inner}`",
+            "blockquote" => "\n> " + trimmed.Replace("\n", "\n> ") + "\n",
+            "a" when node.Attributes["href"] is { } href => Link(trimmed, href.Value),
+            _ => inner
+        };
+    }
+}

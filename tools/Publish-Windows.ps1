@@ -10,7 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\src\HanLin.ToDo\HanLin.ToDo.csproj'))
 if (-not $StagingDirectory) {
-    $StagingDirectory = Join-Path (Split-Path -Parent $project) 'obj\windows-publish'
+    $StagingDirectory = Join-Path ([IO.Path]::GetTempPath()) 'HanLin-build\ToDo\publish'
 }
 $stagingPath = [IO.Path]::GetFullPath($StagingDirectory)
 $outputPath = [IO.Path]::GetFullPath($OutputDirectory)

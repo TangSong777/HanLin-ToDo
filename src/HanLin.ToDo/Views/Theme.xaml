@@ -8,6 +8,7 @@
   </ResourceDictionary.MergedDictionaries>
 
   <Style TargetType="ToolTip">
+    <Setter Property="TextOptions.TextRenderingMode" Value="ClearType"/>
     <Setter Property="OverridesDefaultStyle" Value="True"/>
     <Setter Property="Background" Value="{DynamicResource TipSurfaceBrush}"/>
     <Setter Property="Foreground" Value="{DynamicResource TipInkBrush}"/>
@@ -22,6 +23,7 @@
       <Setter.Value>
         <ControlTemplate TargetType="ToolTip">
           <Border CornerRadius="7" BorderThickness="1" Padding="{TemplateBinding Padding}" ClipToBounds="True"
+                  RenderOptions.ClearTypeHint="Enabled"
                   Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}">
             <ContentPresenter>
               <ContentPresenter.Resources>
@@ -290,7 +292,7 @@
     </Setter>
   </Style>
   <Style x:Key="SoftInput" TargetType="TextBox">
-    <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+    <Setter Property="Background" Value="{DynamicResource FieldBrush}"/>
     <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
     <Setter Property="CaretBrush" Value="{DynamicResource InkBrush}"/>
     <Setter Property="BorderBrush" Value="{DynamicResource EdgeBrush}"/>
@@ -454,13 +456,13 @@
                 <Thumb.Template>
                   <ControlTemplate TargetType="Thumb">
                     <Border x:Name="TrackThumb" Margin="2,0" CornerRadius="3"
-                            Background="{DynamicResource EdgeBrush}"/>
+                            Background="{DynamicResource ScrollThumbBrush}"/>
                     <ControlTemplate.Triggers>
                       <Trigger Property="IsMouseOver" Value="True">
-                        <Setter TargetName="TrackThumb" Property="Background" Value="{DynamicResource CheckBrush}"/>
+                        <Setter TargetName="TrackThumb" Property="Background" Value="{DynamicResource ScrollThumbHoverBrush}"/>
                       </Trigger>
                       <Trigger Property="IsDragging" Value="True">
-                        <Setter TargetName="TrackThumb" Property="Background" Value="{DynamicResource CheckBrush}"/>
+                        <Setter TargetName="TrackThumb" Property="Background" Value="{DynamicResource ScrollThumbHoverBrush}"/>
                       </Trigger>
                     </ControlTemplate.Triggers>
                   </ControlTemplate>
@@ -499,6 +501,8 @@
     </Setter>
   </Style>
   <Style x:Key="TextNoteCaption" TargetType="TextBox">
+    <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
+    <Setter Property="CaretBrush" Value="{DynamicResource InkBrush}"/>
     <Setter Property="HorizontalAlignment" Value="Left"/>
     <Setter Property="VerticalAlignment" Value="Center"/>
     <Setter Property="Padding" Value="0"/>
@@ -531,26 +535,6 @@
     </Style.Triggers>
   </Style>
 
-  <Style x:Key="TextNoteEditor" TargetType="RichTextBox">
-    <Setter Property="Background" Value="Transparent"/>
-    <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
-    <Setter Property="CaretBrush" Value="{DynamicResource InkBrush}"/>
-    <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}"/>
-    <Setter Property="SelectionOpacity" Value="0.35"/>
-    <Setter Property="IsInactiveSelectionHighlightEnabled" Value="True"/>
-    <Setter Property="BorderThickness" Value="0"/>
-    <Setter Property="VerticalScrollBarVisibility" Value="Auto"/>
-    <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
-    <Setter Property="Template">
-      <Setter.Value>
-        <ControlTemplate TargetType="RichTextBox">
-          <Border Background="{TemplateBinding Background}">
-            <ScrollViewer x:Name="PART_ContentHost" Focusable="False" Style="{StaticResource NoteScroll}"/>
-          </Border>
-        </ControlTemplate>
-      </Setter.Value>
-    </Setter>
-  </Style>
   <Style x:Key="SoftDatePicker" TargetType="DatePicker">
     <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
     <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
@@ -681,7 +665,7 @@
                    PopupAnimation="None" IsOpen="{TemplateBinding IsDropDownOpen}">
               <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource EdgeBrush}"
                       BorderThickness="1" CornerRadius="7" Padding="3"
-                      MinWidth="{TemplateBinding ActualWidth}" RenderOptions.ClearTypeHint="Enabled">
+                      MinWidth="{TemplateBinding ActualWidth}" TextOptions.TextRenderingMode="ClearType" RenderOptions.ClearTypeHint="Enabled">
                 <ScrollViewer CanContentScroll="True" MaxHeight="{TemplateBinding MaxDropDownHeight}"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                   <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
@@ -757,7 +741,7 @@
                      PopupAnimation="None" IsOpen="{TemplateBinding IsDropDownOpen}">
                 <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource EdgeBrush}"
                         BorderThickness="1" Padding="3"
-                        MinWidth="{TemplateBinding ActualWidth}" RenderOptions.ClearTypeHint="Enabled">
+                        MinWidth="{TemplateBinding ActualWidth}" TextOptions.TextRenderingMode="ClearType" RenderOptions.ClearTypeHint="Enabled">
                   <ScrollViewer CanContentScroll="True" MaxHeight="{TemplateBinding MaxDropDownHeight}"
                                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>

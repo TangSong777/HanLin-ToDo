@@ -8,6 +8,7 @@
     <Setter Property="SnapsToDevicePixels" Value="True"/>
     <Setter Property="UseLayoutRounding" Value="True"/>
     <Setter Property="TextOptions.TextFormattingMode" Value="Display"/>
+    <Setter Property="TextOptions.TextRenderingMode" Value="ClearType"/>
     <Setter Property="KeyboardNavigation.DirectionalNavigation" Value="Cycle"/>
     <Setter Property="Template">
       <Setter.Value>
@@ -85,7 +86,7 @@
                    AllowsTransparency="True" PopupAnimation="None"
                    Focusable="False" HorizontalOffset="-6">
               <Grid Margin="6" MaxWidth="280" UseLayoutRounding="True" SnapsToDevicePixels="True"
-                    TextOptions.TextFormattingMode="Display">
+                    TextOptions.TextRenderingMode="ClearType">
                 <Border Background="{DynamicResource SurfaceBrush}" CornerRadius="10" IsHitTestVisible="False">
                   <Border.Effect>
                     <DropShadowEffect BlurRadius="12" ShadowDepth="2" Opacity="0.19"/>

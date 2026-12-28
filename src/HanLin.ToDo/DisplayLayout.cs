@@ -129,7 +129,7 @@ internal sealed class DisplayLayout
     {
         var restored = Measure(placements, useCurrentDpi: true);
         return restored.All(item => (item.Placement.Pixels is null || item.Placement.Pixels.Dpi == item.Dpi) &&
-            monitors.Any(screen => screen.Dpi == item.Dpi && screen.WorkArea.Contains(item.Frame)));
+            monitors.Any(screen => screen.Dpi == item.Dpi && DesktopSurface.FrameArea(screen.WorkArea, item.Dpi / 96.0).Contains(item.Frame)));
     }
 
     private static Dictionary<Guid, NotePlacement> FitGroup(DesktopDock.Group group, Card[] members, Card anchor,
@@ -137,7 +137,7 @@ internal sealed class DisplayLayout
     {
         var bounds = group.Bounds;
         int shadow = DesktopSurface.ShadowPixels(target.Dpi / 96.0);
-        var area = Rectangle.Inflate(target.WorkArea, -shadow, -shadow);
+        var area = target.WorkArea;
         if (area.Width <= 0 || area.Height <= 0)
             return [];
         double dpiRatio = (double)target.Dpi / anchor.Dpi;
@@ -153,8 +153,7 @@ internal sealed class DisplayLayout
         }
         else if (previous is { } old)
         {
-            var oldArea = Rectangle.Inflate(old.WorkArea, -DesktopSurface.ShadowPixels(old.Dpi / 96.0),
-                -DesktopSurface.ShadowPixels(old.Dpi / 96.0));
+            var oldArea = old.WorkArea;
             x = FollowEdge(bounds.Left, bounds.Right, oldArea.Left, oldArea.Right, area.Left, area.Right, width, dpiRatio);
             y = FollowEdge(bounds.Top, bounds.Bottom, oldArea.Top, oldArea.Bottom, area.Top, area.Bottom, height, dpiRatio);
         }

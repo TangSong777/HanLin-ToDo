@@ -1,5 +1,6 @@
 using System;
 using System.Windows;
+using System.Linq;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
@@ -16,7 +17,8 @@ internal sealed class ConfirmDialog : Window
     private readonly CheckBox? deleteCopy;
 
     private ConfirmDialog(string title, string message, string confirmLabel, string? checkLabel,
-        string? filename = null, Func<string, string?>? rename = null, bool noticeOnly = false, bool fromSettings = false)
+        string? filename = null, Func<string, string?>? rename = null, bool noticeOnly = false, bool fromSettings = false, string[]? categories = null,
+        bool linkLabel = false)
     {
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -44,11 +46,19 @@ internal sealed class ConfirmDialog : Window
         };
         messageScroll.SetResourceReference(StyleProperty, "NoteScroll");
         System.Windows.Automation.AutomationProperties.SetName(messageScroll, "说明");
-        var input = filename is null ? null : Ui.Input("新文件名", filename);
+        var inputLabel = linkLabel ? "显示文字" : categories is null ? "新文件名" : "归档分类";
+        var input = filename is null ? null : Ui.Input(inputLabel, filename);
         if (input is not null)
         {
             input.Width = 340;
-            input.MaxLength = 255;
+            input.MaxLength = linkLabel ? 0 : categories is null ? 255 : 32;
+            if (linkLabel)
+            {
+                input.TextWrapping = TextWrapping.Wrap;
+                input.MaxLines = 5;
+                input.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+                TextNoteView.SetupEditMenu(input);
+            }
             input.Margin = new Thickness(0, 10, 0, 0);
         }
         var error = Ui.Text("", 12, "OverdueBrush");
@@ -112,7 +122,7 @@ internal sealed class ConfirmDialog : Window
         confirm.MinWidth = 76;
         confirm.Margin = new Thickness(noticeOnly ? 0 : 8, 0, 0, 0);
         confirm.IsDefault = noticeOnly || rename is not null;
-        if (noticeOnly)
+        if (noticeOnly || linkLabel)
         {
             confirm.Tag = "Primary";
             confirm.SetResourceReference(Control.BackgroundProperty, "AccentBrush");
@@ -141,6 +151,34 @@ internal sealed class ConfirmDialog : Window
         if (input is not null)
         {
             stack.Children.Add(input);
+            if (categories is not null)
+            {
+                var choices = new WrapPanel { Width = 340 };
+                foreach (var name in categories)
+                {
+                    var choice = Ui.Button(name, () =>
+                    {
+                        input.Text = name;
+                        input.Focus();
+                        input.SelectAll();
+                    });
+                    choice.FontSize = 12;
+                    choice.Margin = new Thickness(0, 5, 4, 0);
+                    choice.SetResourceReference(Control.BackgroundProperty, "TintBrush");
+                    choices.Children.Add(choice);
+                }
+                stack.Children.Add(new ScrollViewer
+                {
+                    Content = choices, MaxHeight = 120, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                    Style = (Style)Application.Current.FindResource("NoteScroll")
+                });
+                if (filename!.Length > 0)
+                    buttons.Children.Insert(0, Ui.Button("取消归档", () =>
+                    {
+                        input.Text = "";
+                        confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    }));
+            }
             stack.Children.Add(error);
         }
         if (checkRow is not null)
@@ -165,7 +203,12 @@ internal sealed class ConfirmDialog : Window
                 CornerRadius = new CornerRadius(12),
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(22, 20, 22, 20),
-                Child = stack,
+                Child = stack
+            };
+            var shadow = new Border
+            {
+                CornerRadius = card.CornerRadius,
+                IsHitTestVisible = false,
                 Effect = new DropShadowEffect
                 {
                     BlurRadius = 26,
@@ -177,7 +220,10 @@ internal sealed class ConfirmDialog : Window
             };
             card.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
             card.SetResourceReference(Border.BorderBrushProperty, "EdgeBrush");
+            shadow.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
+            RenderOptions.SetClearTypeHint(card, ClearTypeHint.Enabled);
             var outer = new Grid { Margin = new Thickness(24) };
+            outer.Children.Add(shadow);
             outer.Children.Add(card);
             Content = outer;
         }
@@ -212,7 +258,8 @@ internal sealed class ConfirmDialog : Window
             else
             {
                 input.Focus();
-                input.Select(0, System.IO.Path.GetFileNameWithoutExtension(filename!).Length);
+                if (linkLabel) input.SelectAll();
+                else input.Select(0, System.IO.Path.GetFileNameWithoutExtension(filename!).Length);
             }
         };
     }
@@ -242,6 +289,34 @@ internal sealed class ConfirmDialog : Window
         Center(dialog, owner);
         bool confirmed = dialog.ShowDialog() == true;
         return new ConfirmChoice(confirmed, confirmed && dialog.deleteCopy?.IsChecked == true);
+    }
+
+    public static void Archive(TextNoteInfo note, string[] categories, Func<string?, string?> save)
+    {
+        var dialog = new ConfirmDialog("归档便签", "输入新分类或选择已有分类。归档后便签会从桌面收起。",
+            "归档", null, note.Archive ?? "", name =>
+            {
+                if (name.Length == 0)
+                    return note.Archive is null ? "请填写分类名称。" : save(null);
+                if (name == "未归档")
+                    return "请使用其他分类名称。";
+                return save(categories.FirstOrDefault(c => c.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? name);
+            }, fromSettings: true, categories: categories) { Topmost = true };
+        Center(dialog, null);
+        dialog.ShowDialog();
+    }
+
+    internal static string? EditLinkLabel(string label)
+    {
+        string? result = null;
+        var dialog = new ConfirmDialog("编辑显示文字", "仅修改这处链接的显示文字。", "保存", null, label, value =>
+        {
+            if (value.Length == 0) return "请输入显示文字。";
+            result = value.ReplaceLineEndings(" ");
+            return null;
+        }, linkLabel: true) { Topmost = true };
+        Center(dialog, null);
+        return dialog.ShowDialog() == true && result != label ? result : null;
     }
 
     public static bool Rename(Window? owner, string filename, Func<string, string?> apply)

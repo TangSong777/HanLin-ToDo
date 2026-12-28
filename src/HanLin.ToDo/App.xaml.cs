@@ -47,7 +47,7 @@ public partial class App : Application
     private RegisteredWaitHandle? settingsWait;
     private Mutex? instance;
     private bool ownsInstance;
-    private bool noteVisible = true;
+    private bool windowsVisible = true;
     private DisplayLayout displayLayout = null!;
     private DispatcherTimer? displayTimer;
     private volatile bool displayChangePending;
@@ -83,6 +83,7 @@ public partial class App : Application
                 return;
             }
 
+            _ = TextNoteEditor.PrepareEmojiAsync(Dispatcher);
             var desktopData = Path.Combine(AppContext.BaseDirectory, "Data");
             if (alternate is null && File.Exists(Path.Combine(desktopData, ".hanlin-portable")))
                 directory = desktopData;
@@ -90,7 +91,6 @@ public partial class App : Application
             Directory.CreateDirectory(directory);
             taskLocation = new TaskLocation(directory, commandLineOverride: alternate is not null);
             string settingsPath = Path.Combine(directory, "settings.json");
-            bool firstRun = taskLocation.CanChoose && !File.Exists(settingsPath);
             storage = new PreferencesFile(settingsPath);
             startup = new StartupEntry(alternate is null ? "HanLin-ToDo" : "HanLin-ToDo-" + identity,
                 alternate is null ? null : directory);
@@ -98,11 +98,12 @@ public partial class App : Application
             Ui.AnimationsEnabled = preferences.AnimationsEnabled;
             displayLayout = DisplayLayout.Capture();
             warning = LoadTaskDirectory(warning);
-            if (firstRun && taskDirectoryReady)
+            if (taskLocation.CanChoose && warning is null)
             {
                 try
                 {
-                    startup.Configure(true);
+                    if (preferences.StartWithWindows ?? (startup.Command is not null))
+                        startup.Configure(true);
                 }
                 catch (Exception ex) when (IsExpected(ex))
                 {
@@ -120,10 +121,12 @@ public partial class App : Application
                 else
                     ShowSettings();
             };
+            note.ColorModeRequested += ChangeColorMode;
             note.LockRequested += ToggleLock;
             note.TextNoteRequested += NewTextNote;
             note.TextNoteOpenRequested += OpenTextNote;
             note.TextNoteRenameRequested += RenameTextNote;
+            note.TextNoteArchiveRequested += ArchiveTextNote;
             note.TextNoteDeleteRequested += DeleteTextNote;
             note.SaveTextNoteOrder = SaveTextNoteOrder;
             note.TopMostRequested += () => ChangePreferences(preferences with { Pinned = !preferences.Pinned });
@@ -148,7 +151,7 @@ public partial class App : Application
             desktop = new DesktopSurface(note, preferences, SaveWindowPlacements, displayChangePending: IsDisplayChangePending);
             note.Workspace = Path.GetDirectoryName(tasks.Path)!;
             current = CleanOldTrash();
-            note.UpdateTasks(current);
+            RefreshTasks();
             note.ShowNotice(warning);
             CreateTray();
             RegisterHotkeys();
@@ -168,7 +171,7 @@ public partial class App : Application
             }, Dispatcher);
 
             launchWait = ThreadPool.RegisterWaitForSingleObject(launchSignal,
-                (_, _) => Dispatcher.BeginInvoke(new Action(() => SetNoteVisible(true))),
+                (_, _) => Dispatcher.BeginInvoke(new Action(() => SetWindowsVisible(true))),
                 null, Timeout.Infinite, executeOnlyOnce: false);
             settingsWait = ThreadPool.RegisterWaitForSingleObject(settingsSignal,
                 (_, _) => Dispatcher.BeginInvoke(new Action(ShowSettings)),
@@ -298,8 +301,8 @@ public partial class App : Application
         trayMenu = new TrayMenu();
         trayMenu.AddAction("新建待办", "plus", ShowCapture, "Ctrl+Alt+T");
         newTextNoteMenu = trayMenu.AddAction("新建文本便签", "file", NewTextNote, TextNoteShortcut);
-        trayMenu.AddAction("显示所有文本便签", "eye", RestoreTextNotes);
-        visibleMenu = trayMenu.AddAction("隐藏待办清单", "eye-off", () => SetNoteVisible(!noteVisible));
+        trayMenu.AddAction("重新打开所有未归档便签", "eye", RestoreTextNotes);
+        visibleMenu = trayMenu.AddAction("隐藏所有窗口", "eye-off", ToggleWindows);
         trayMenu.AddAction("设置…", "settings", ShowSettings);
         trayMenu.Items.Add(new Forms.ToolStripSeparator());
         trayMenu.AddAction("退出 HanLin-ToDo", "exit", () => TryExit());
@@ -307,7 +310,7 @@ public partial class App : Application
         tray.MouseClick += (_, args) =>
         {
             if (args.Button == Forms.MouseButtons.Left)
-                ShowCapture();
+                ToggleWindows();
         };
     }
 
@@ -319,6 +322,7 @@ public partial class App : Application
 
     private void ShowCapture()
     {
+        RestoreWindowsIfHidden();
         if (capture is null)
         {
             capture = new CaptureWindow(preferences.Theme, AddTask, Path.GetDirectoryName(tasks.Path) ?? "");
@@ -330,10 +334,20 @@ public partial class App : Application
         capture.FocusEditor();
     }
 
-    private string? AddTask(TodoDraft draft)
+    private void RefreshTasks()
+    {
+        note.UpdateTasks(current);
+        workspace.SetTasks(current);
+    }
+
+    private string? AddTask(TodoDraft draft) => AddTask(draft, out _);
+
+    private string? AddTask(TodoDraft draft, out TodoItem? added)
     {
         string? error = Mutate(() => tasks.Add(draft));
-        if (error is null && current.Items.LastOrDefault() is { } added &&
+        // The archive follows the active file, so the last item can be an older completed task.
+        added = error is null ? current.Items.LastOrDefault(item => !item.Done) : null;
+        if (added is not null &&
             !TodoViews.Includes(added, preferences.TaskView, DateTime.Now))
             ChangePreferences(preferences with { TaskView = TodoViews.All });
         return error;
@@ -394,7 +408,7 @@ public partial class App : Application
     private void DeliverReminders()
     {
         var now = DateTime.Now;
-        if (!noteVisible || current.NextReminder is not { } reminder || reminder > now)
+        if (!windowsVisible || current.NextReminder is not { } reminder || reminder > now)
             return;
         try
         {
@@ -402,7 +416,7 @@ public partial class App : Application
             if (titles.Count == 0)
                 return;
             current = next;
-            note.UpdateTasks(current);
+            RefreshTasks();
             var names = string.Join("\r\n", titles.Take(3));
             if (names.Length > 190) names = names[..190] + "…";
             if (titles.Count > 3) names += $"\r\n另有 {titles.Count - 3} 条提醒";
@@ -418,6 +432,7 @@ public partial class App : Application
 
     private void ShowSettings(Forms.Screen screen)
     {
+        RestoreWindowsIfHidden();
         if (settingsWindow is null)
         {
             try
@@ -425,7 +440,12 @@ public partial class App : Application
                 settingsWindow = new SettingsWindow(preferences, startup.Command is not null,
                     Path.GetDirectoryName(tasks.Path)!, taskLocation.CanChoose ? taskLocation.DefaultDirectory : null,
                     OpenTaskFile, OpenDataFolder, ApplySettings, CleanUnusedAttachments, screen);
-                settingsWindow.Closed += (_, _) => settingsWindow = null;
+                settingsWindow.LineGapChanged += PreviewLineGap;
+                settingsWindow.Closed += (_, _) =>
+                {
+                    settingsWindow = null;
+                    PreviewLineGap(null);
+                };
                 settingsWindow.Show();
             }
             catch (Exception ex) when (IsExpected(ex))
@@ -434,6 +454,12 @@ public partial class App : Application
             }
         }
         settingsWindow?.Activate();
+    }
+
+    private void PreviewLineGap(int? gap)
+    {
+        foreach (var textNote in textNotes.Values)
+            textNote.EditorView.PreviewLineGap(preferences.Theme, gap);
     }
 
     private string? ApplySettings(NotePreferences draft, bool startWithWindows, string requestedDirectory)
@@ -484,7 +510,7 @@ public partial class App : Application
 
         var updated = preferences with
         {
-            Theme = theme, ShowCompleted = draft.ShowCompleted,
+            Theme = theme, ShowCompleted = draft.ShowCompleted, StartWithWindows = startWithWindows,
             AnimationsEnabled = draft.AnimationsEnabled, DefaultTextNotePinned = draft.DefaultTextNotePinned
         };
         if (taskLocation.CanChoose)
@@ -514,7 +540,7 @@ public partial class App : Application
                     note.EndSelection();
                 }
                 note.Workspace = Path.GetDirectoryName(tasks.Path)!;
-                note.UpdateTasks(current);
+                RefreshTasks();
             }
             return null;
         }
@@ -527,6 +553,13 @@ public partial class App : Application
             return "便签设置保存失败。开机启动设置已更新。";
         }
         return "保存便签设置失败。";
+    }
+
+    private void ChangeColorMode(NoteColorMode mode)
+    {
+        if (mode == preferences.Theme.ColorMode)
+            return;
+        ChangePreferences(preferences with { Theme = preferences.Theme with { ColorMode = mode } });
     }
 
     private bool ChangePreferences(NotePreferences next, bool keepLockedGeometry = true)
@@ -651,14 +684,14 @@ public partial class App : Application
         try
         {
             current = change();
-            note.UpdateTasks(current);
+            RefreshTasks();
             note.ShowNotice(null);
             return null;
         }
         catch (Exception ex) when (IsExpected(ex))
         {
             ReloadTasks();
-            note.UpdateTasks(current);
+            RefreshTasks();
             string message = ex is IOException &&
                 (ex.Message.StartsWith("任务", StringComparison.Ordinal) || ex.Message.StartsWith("附件", StringComparison.Ordinal))
                 ? ex.Message : "保存任务失败，请检查 todo.md 是否可写。";
@@ -677,7 +710,7 @@ public partial class App : Application
             if (!ReferenceEquals(next, current))
             {
                 current = next;
-                note.UpdateTasks(current);
+                RefreshTasks();
             }
             note.ClearNotice(readError);
         }
@@ -714,13 +747,29 @@ public partial class App : Application
         }
     }
 
-    private void SetNoteVisible(bool visible)
+    private void ToggleWindows() => SetWindowsVisible(!windowsVisible);
+
+    private void RestoreWindowsIfHidden()
     {
-        noteVisible = visible;
+        if (!windowsVisible)
+            SetWindowsVisible(true);
+    }
+
+    private void SetWindowsVisible(bool visible)
+    {
+        windowsVisible = visible;
+        // Keep draft editors alive. Modal dialogs must retain their own lifetime.
+        foreach (var window in Windows.Cast<Window>().Where(w => w is CaptureWindow or SettingsWindow).ToArray())
+        {
+            if (visible)
+                window.Show();
+            else
+                window.Hide();
+        }
         if (visibleMenu is not null)
         {
             visibleMenu.Tag = visible ? "eye-off" : "eye";
-            visibleMenu.Text = visible ? "隐藏待办清单" : "显示待办清单";
+            visibleMenu.Text = visible ? "隐藏所有窗口" : "显示所有窗口";
         }
         RefreshDesktop();
     }
@@ -729,9 +778,9 @@ public partial class App : Application
     {
         try
         {
-            desktop?.SetVisible(noteVisible);
+            desktop?.SetVisible(windowsVisible);
             foreach (var textNote in textNotes.Values)
-                textNote.RefreshDesktop();
+                textNote.RefreshDesktop(windowsVisible);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ExternalException)
         {

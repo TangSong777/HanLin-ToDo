@@ -290,8 +290,7 @@ internal sealed partial class DesktopSurface
             return null;
 
         var screen = Forms.Screen.FromHandle(handle);
-        int shadow = ShadowPixels(group.Panes[0].Scale);
-        var area = Rectangle.Inflate(screen.WorkingArea, -shadow, -shadow);
+        var area = screen.WorkingArea;
         var otherWindows = new List<DesktopSnap.Target>();
         foreach (var (other, surface) in visibleSurfaces)
         {
@@ -381,10 +380,11 @@ internal sealed partial class DesktopSurface
     {
         double scale = group.Panes[0].Scale;
         var bounds = ToWindowBounds(group.Bounds, scale);
-        int left = Math.Clamp(bounds.Left + dx, moveWorkArea.Left, Math.Max(moveWorkArea.Left, moveWorkArea.Right - bounds.Width));
-        int top = Math.Clamp(bounds.Top + dy, moveWorkArea.Top, Math.Max(moveWorkArea.Top, moveWorkArea.Bottom - bounds.Height));
+        var area = FrameArea(moveWorkArea, scale);
+        int left = Math.Clamp(bounds.Left + dx, area.Left, Math.Max(area.Left, area.Right - bounds.Width));
+        int top = Math.Clamp(bounds.Top + dy, area.Top, Math.Max(area.Top, area.Bottom - bounds.Height));
         var raw = new Native.Rect(left, top, left + bounds.Width, top + bounds.Height);
-        var snapped = SnapBounds(registeredHandle, raw, moveWorkArea, scale);
+        var snapped = SnapBounds(registeredHandle, raw, area, scale);
         int moveX = snapped.Left - bounds.Left;
         int moveY = snapped.Top - bounds.Top;
         dragMoves.Clear();

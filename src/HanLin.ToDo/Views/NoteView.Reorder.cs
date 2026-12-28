@@ -119,13 +119,9 @@ internal sealed partial class NoteView
     private static RowDragPreview CreateRowDragPreview(Border row)
     {
         var position = new TranslateTransform();
-        var scale = new ScaleTransform(1, 1);
-        var transform = new TransformGroup();
-        transform.Children.Add(scale);
-        transform.Children.Add(position);
         var ghost = new Grid
         {
-            Width = row.ActualWidth, Height = row.ActualHeight, Opacity = 0, RenderTransform = transform,
+            Width = row.ActualWidth, Height = row.ActualHeight, Opacity = 0, RenderTransform = position,
             RenderTransformOrigin = new Point(0.5, 0.5), UseLayoutRounding = false
         };
         var edge = new Border
@@ -148,16 +144,6 @@ internal sealed partial class NoteView
         });
 
         Ui.Fade(ghost, 0.7, 0.94, Ui.FastMotion);
-        if (Ui.MotionEnabled)
-        {
-            var lift = new DoubleAnimation(1, 1.014, TimeSpan.FromMilliseconds(150))
-            {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-                FillBehavior = FillBehavior.HoldEnd
-            };
-            scale.BeginAnimation(ScaleTransform.ScaleXProperty, lift);
-            scale.BeginAnimation(ScaleTransform.ScaleYProperty, lift.Clone());
-        }
         return new(ghost, position, row.ActualHeight + row.Margin.Top + row.Margin.Bottom);
     }
 

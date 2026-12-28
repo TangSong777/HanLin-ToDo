@@ -11,6 +11,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
+using static HanLin.ToDo.NoteMarkdown;
 
 namespace HanLin.ToDo;
 
@@ -18,20 +19,15 @@ internal sealed partial class TextNoteView
 {
     private const int MaxImageBytes = 20 * 1024 * 1024;
 
-    public TextNotePart[][] Capture()
-    {
-        var content = editor.Document.Blocks.OfType<Paragraph>()
-            .Select(p => CaptureInlines(p.Inlines).ToArray()).ToArray();
-        RefreshHint(DocumentIsEmpty());
-        return content;
-    }
-
     private static IEnumerable<TextNotePart> CaptureInlines(InlineCollection inlines)
     {
         foreach (var item in inlines)
         {
             switch (item)
             {
+                case Emoji.Wpf.EmojiInline emoji:
+                    yield return CaptureText(emoji, emoji.Text);
+                    break;
                 case Run run:
                     yield return CaptureText(run, run.Text);
                     break;
@@ -61,124 +57,124 @@ internal sealed partial class TextNoteView
             Italic: inline.FontStyle != FontStyles.Normal, Underline: underlined);
     }
 
-    private void RestoreContent(TextNotePart[][] content)
+    private FrameworkElement DisplayAttachment(TextNotePart part, Action<string?> edit)
     {
-        editor.Document.Blocks.Clear();
-        foreach (var line in content)
+        if (part.Image != null)
         {
-            var paragraph = new Paragraph();
-            foreach (var part in line)
-                paragraph.Inlines.Add(RestorePart(part));
-            editor.Document.Blocks.Add(paragraph);
+            try
+            {
+                var image = CreateImage(part);
+                image.MouseLeftButtonDown += (_, args) =>
+                {
+                    if (args.ClickCount == 2)
+                        OpenPart(part);
+                    args.Handled = true;
+                };
+                BindAttachmentMenu(image, part, edit);
+                return image;
+            }
+            catch (Exception ex) when (ex is IOException or FormatException or NotSupportedException or ArgumentException)
+            {
+                return Ui.Text("图像无法显示", 12, "MutedBrush");
+            }
         }
-        if (editor.Document.Blocks.Count == 0)
-            editor.Document.Blocks.Add(new Paragraph());
-    }
-
-    private Inline RestorePart(TextNotePart part)
-    {
-        if (part.LineBreak)
-            return new LineBreak();
-        if (part.Image is not null)
-        {
-            try { return new InlineUIContainer(CreateImage(part)); }
-            catch (Exception ex) when (ex is IOException or FormatException or NotSupportedException)
-            { return new Run(part.Text + "（无法显示图像）"); }
-        }
-        if (part.Path is not null)
-            return CreateLink(part);
-        return new Run(part.Text)
-        {
-            FontWeight = part.Bold ? FontWeights.Bold : FontWeights.Normal,
-            FontStyle = part.Italic ? FontStyles.Italic : FontStyles.Normal,
-            TextDecorations = part.Underline ? TextDecorations.Underline : new TextDecorationCollection()
-        };
-    }
-
-    private bool DocumentIsEmpty() => string.IsNullOrWhiteSpace(Body.Text)
-        && !editor.Document.Blocks.OfType<Paragraph>().Any(p => CaptureInlines(p.Inlines)
-            .Any(i => i.Image is not null));
-
-    private static bool IsFilePath(string path) => path.Length > 0 && Path.IsPathFullyQualified(path)
-        && !path.StartsWith(@"\\.\", StringComparison.Ordinal) && !path.StartsWith(@"\\?\", StringComparison.Ordinal);
-
-    private static string[] ClipboardPaths(IDataObject data)
-    {
-        if (data.GetData(DataFormats.FileDrop) is string[] paths)
-            return paths.Where(IsFilePath).ToArray();
-        if (data.GetData(DataFormats.UnicodeText, true) is not string text)
-            return [];
-        paths = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(path => path.Trim('"')).ToArray();
-        return paths.All(path => IsFilePath(path) && (File.Exists(path) || Directory.Exists(path))) ? paths : [];
-    }
-
-    private static void PreviewFileDrop(object sender, DragEventArgs args)
-    {
-        if (!args.Data.GetDataPresent(DataFormats.FileDrop))
-            return;
-        args.Effects = DragDropEffects.Copy;
-        args.Handled = true;
-    }
-
-    private void DropFiles(object sender, DragEventArgs args)
-    {
-        if (!args.Data.GetDataPresent(DataFormats.FileDrop))
-            return;
-        args.Handled = true;
-        if (editor.GetPositionFromPoint(args.GetPosition(editor), true) is { } position)
-            editor.CaretPosition = position;
-        InsertLinks(ClipboardPaths(args.Data));
-        FocusEditor();
-    }
-
-    private void InsertLinks(IEnumerable<string> paths)
-    {
-        using var batch = editor.DeclareChangeBlock();
-        bool first = true;
-        foreach (var path in paths)
-        {
-            if (!first)
-                InsertInline(new LineBreak());
-            var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
-            var part = new TextNotePart(name.Length > 0 ? name : path, path);
-            InsertInline(CreateLink(part));
-            first = false;
-        }
-    }
-
-    private void InsertInline(Inline inline)
-    {
-        if (!editor.Selection.IsEmpty)
-            editor.Selection.Text = "";
-        var point = editor.CaretPosition.GetInsertionPosition(LogicalDirection.Forward);
-        // Insert outside a preceding hyperlink, so newly typed text is editable plain text.
-        var marker = new Run("", point);
-        var paragraph = marker.Parent as Paragraph ?? editor.CaretPosition.Paragraph;
-        if (paragraph is null)
-            return;
-        if (marker.Parent is Paragraph)
-        {
-            paragraph.Inlines.InsertBefore(marker, inline);
-            paragraph.Inlines.Remove(marker);
-        }
-        else
-        {
-            if (marker.Parent is Span span)
-                span.Inlines.Remove(marker);
-            paragraph.Inlines.Add(inline);
-        }
-        var after = new Run("");
-        paragraph.Inlines.InsertAfter(inline, after);
-        editor.CaretPosition = after.ContentStart;
-    }
-
-    private Hyperlink CreateLink(TextNotePart part)
-    {
-        var link = new Hyperlink(new Run(part.Text)) { Tag = part, ToolTip = part.Path, Cursor = Cursors.Hand };
-        link.SetResourceReference(TextElement.ForegroundProperty, "OverdueBrush");
-        link.Click += (_, _) => OpenPart(part);
+        var link = editor.LinkLabel(part.Text, part.Path!, () => OpenPart(part));
+        BindAttachmentMenu(link, part, edit);
         return link;
+    }
+
+    private void BindAttachmentMenu(FrameworkElement target, TextNotePart part, Action<string?> edit)
+    {
+        target.ContextMenuOpening += (_, args) => ShowAttachmentMenu(target, part, edit, args);
+    }
+
+    private void ShowAttachmentMenu(FrameworkElement target, TextNotePart part, Action<string?> edit, ContextMenuEventArgs args)
+    {
+        args.Handled = true;
+        var menu = CreateAttachmentMenu(part, edit);
+        menu.PlacementTarget = target;
+        menu.Placement = args.CursorLeft < 0
+            ? System.Windows.Controls.Primitives.PlacementMode.Bottom
+            : System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+        menu.IsOpen = true;
+    }
+
+    private ContextMenu CreateAttachmentMenu(TextNotePart part, Action<string?> edit)
+    {
+        var menu = new ContextMenu { Style = (Style)Application.Current.FindResource("SoftMenu") };
+        MenuItem Item(string label, Action action)
+        {
+            var item = new MenuItem { Header = Ui.Text(label), Style = (Style)Application.Current.FindResource("SoftMenuItem") };
+            item.AutomationName(label);
+            item.Click += (_, _) => action();
+            return item;
+        }
+        menu.Items.Add(Item("用默认应用打开", () => OpenPart(part)));
+        if (part.Path is { } path)
+        {
+            menu.Items.Add(Item("打开所在文件夹", () => OpenContainingFolder(path)));
+            menu.Items.Add(Item("复制文件路径", () =>
+            {
+                try { Clipboard.SetText(path); }
+                catch (System.Runtime.InteropServices.ExternalException) { ShowNotice("剪贴板正忙"); }
+            }));
+            menu.Items.Add(new Separator { Style = (Style)FindResource("SoftMenuDivider") });
+        }
+        if (!editor.IsReadOnly)
+        {
+            if (part.Image == null)
+                menu.Items.Add(LinkEditItem(part.Text, edit));
+            menu.Items.Add(Item(part.Image == null ? "移除快捷方式" : "移除图像", () => edit(null)));
+        }
+        return menu;
+    }
+
+    private static MenuItem LinkEditItem(string label, Action<string> edit)
+    {
+        const string title = "编辑显示文字";
+        var item = new MenuItem { Header = Ui.Text(title), Style = (Style)Application.Current.FindResource("SoftMenuItem") };
+        item.AutomationName(title);
+        item.Click += (_, _) =>
+        {
+            if (ConfirmDialog.EditLinkLabel(label) is { } value) edit(value);
+        };
+        return item;
+    }
+
+    // The editor and each table cell reuse their menu for ordinary text too.
+    internal static void AddLinkEditItem(ContextMenu menu, string label, Action<string> edit)
+    {
+        var item = LinkEditItem(label, edit);
+        menu.Items.Insert(0, item);
+        menu.Closed += Clear;
+        void Clear(object sender, RoutedEventArgs args)
+        {
+            menu.Closed -= Clear;
+            menu.Items.Remove(item);
+        }
+    }
+
+    private void OpenContainingFolder(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true })?.Dispose();
+                return;
+            }
+            if (!File.Exists(path))
+            {
+                ShowNotice("文件或文件夹已移动或无法访问。");
+                return;
+            }
+            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"")
+            { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException)
+        {
+            ShowNotice("无法打开所在文件夹。");
+        }
     }
 
     private void ChooseImage()
@@ -202,7 +198,7 @@ internal sealed partial class TextNoteView
             byte[] bytes = new byte[(int)source.Length];
             source.ReadExactly(bytes);
             var part = new TextNotePart(Path.GetFileName(chooser.FileName), Image: bytes);
-            InsertInline(new InlineUIContainer(CreateImage(part)));
+            ReplaceSelection(Attach(part));
             FocusEditor();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or NotSupportedException)
@@ -227,40 +223,7 @@ internal sealed partial class TextNoteView
             Stretch = Stretch.Uniform, Cursor = Cursors.Hand, ToolTip = part.Text
         };
         image.AutomationName(part.Text);
-        var menu = new ContextMenu { Style = (Style)Application.Current.FindResource("SoftMenu") };
-        var open = new MenuItem
-        {
-            Header = Ui.Text("用默认应用打开"), Style = (Style)Application.Current.FindResource("SoftMenuItem")
-        };
-        open.Click += (_, _) => OpenPart(part);
-        menu.Items.Add(open);
-        image.ContextMenu = menu;
-        image.ContextMenuOpening += (_, args) =>
-        {
-            args.Handled = true;
-            menu.PlacementTarget = image;
-            menu.IsOpen = true;
-        };
         return image;
-    }
-
-    private void OpenInline(object sender, MouseButtonEventArgs args)
-    {
-        for (var element = args.OriginalSource as DependencyObject; element is not null && element != editor;
-             element = InputParent(element))
-        {
-            TextNotePart? selected = element switch
-            {
-                Image { Tag: TextNotePart image } when args.ClickCount == 2 => image,
-                Hyperlink { Tag: TextNotePart file } => file,
-                _ => null
-            };
-            if (selected is null)
-                continue;
-            args.Handled = true;
-            OpenPart(selected);
-            return;
-        }
     }
 
     private void OpenPart(TextNotePart part)

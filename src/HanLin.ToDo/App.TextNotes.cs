@@ -12,19 +12,22 @@ public partial class App
     private const int TextNoteHotkeyId = 2;
     private const uint KeyY = 0x59;
     private const string TextNoteShortcut = "Ctrl+Alt+Y";
-    private readonly Dictionary<Guid, string> textNoteEntries = new();
+    private readonly Dictionary<Guid, TextNoteInfo> textNoteEntries = new();
     private List<Guid> textNoteOrder = new();
     private readonly Dictionary<Guid, TextNote> textNotes = new();
+    private readonly NoteWorkspace workspace = new();
     private TextNoteStore textNoteStore = null!;
     private Forms.ToolStripMenuItem? newTextNoteMenu;
 
     private void NewTextNote()
     {
+        RestoreWindowsIfHidden();
         var screen = Forms.Screen.FromPoint(Forms.Cursor.Position);
         var area = screen.WorkingArea;
         int offset = 26 * (textNotes.Values.Count(note => note.Visible) % 6);
         var state = new TextNoteState
         {
+            Date = DateOnly.FromDateTime(DateTime.Today),
             Pinned = preferences.DefaultTextNotePinned,
             Left = area.Left + area.Width / 2 - 150 + offset,
             Top = area.Top + area.Height / 3 + offset
@@ -33,7 +36,7 @@ public partial class App
         {
             Guid id = Guid.NewGuid();
             textNoteStore.Save(id, state);
-            textNoteEntries.Add(id, state.Title);
+            textNoteEntries.Add(id, new(state.Title, state.Date!.Value, state.Archive));
             textNoteOrder.Insert(0, id);
             UpdateTextNoteList();
             note.RevealTextNoteEntry(id);
@@ -43,7 +46,7 @@ public partial class App
         catch (Exception ex) when (IsExpected(ex))
         {
             LogError("TextNote", ex);
-            SetNoteVisible(true);
+            SetWindowsVisible(true);
             note.ShowNotice("无法新建文本便签，请检查数据目录是否可写。");
         }
     }
@@ -59,12 +62,15 @@ public partial class App
             state ??= textNoteStore.Read(id);
             var placement = displayLayout.Remembered(preferences.TextNoteDisplayPlacements)?.GetValueOrDefault(id) ??
                 preferences.TextNotePlacements?.GetValueOrDefault(id);
-            var textNote = new TextNote(textNoteStore, id, state, preferences.Theme, placement, SaveWindowPlacements, IsDisplayChangePending);
-            textNote.TitleChanged += changed =>
+            var textNote = new TextNote(textNoteStore, id, state, workspace, preferences.Theme, placement, SaveWindowPlacements, IsDisplayChangePending);
+            textNote.InfoChanged += changed =>
             {
-                textNoteEntries[id] = changed.Title;
-                note.UpdateTextNoteTitle(id, changed.Title);
+                textNoteEntries[id] = changed.Info;
+                UpdateTextNoteList();
             };
+            textNote.ArchiveRequested += () => ArchiveTextNote(id);
+            textNote.ColorModeRequested += ChangeColorMode;
+            textNote.EditorView.PreviewLineGap(preferences.Theme, settingsWindow?.PreviewGap);
             textNotes.Add(id, textNote);
             return textNote;
         }
@@ -82,10 +88,10 @@ public partial class App
 
     private void DeleteTextNote(Guid id, bool confirm)
     {
-        if (!textNoteEntries.TryGetValue(id, out string? title))
+        if (!textNoteEntries.TryGetValue(id, out var info))
             return;
         if (confirm && !ConfirmDialog.Ask(Window.GetWindow(note), "移到回收站",
-                $"将「{title}」移到 Windows 回收站？", "移到回收站", topmost: true).Confirmed)
+                $"将「{info.Title}」移到 Windows 回收站？", "移到回收站", topmost: true).Confirmed)
             return;
         if (textNotes.TryGetValue(id, out var textNote) && !textNote.PrepareForExit())
             return;
@@ -95,6 +101,7 @@ public partial class App
             return;
         }
 
+        workspace.Remove(id);
         textNoteEntries.Remove(id);
         textNoteOrder.Remove(id);
         if (textNotes.Remove(id, out var removed))
@@ -153,18 +160,37 @@ public partial class App
         return true;
     }
 
+    private void ArchiveTextNote(Guid id)
+    {
+        if (GetTextNote(id) is not { } target)
+            return;
+        var categories = textNoteEntries.Values.Select(entry => entry.Archive).OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase).Order().ToArray();
+        ConfirmDialog.Archive(target.Info, categories, category =>
+        {
+            if (!target.ArchiveTo(category))
+                return "无法保存便签，请检查数据目录。";
+            if (category is null)
+                note.RevealTextNoteEntry(id);
+            return null;
+        });
+    }
+
     private void UpdateTextNoteList() =>
         note.SetTextNoteEntries(textNoteOrder.Select(id => (id, textNoteEntries[id])));
 
     private bool SaveTextNoteOrder(Guid id, int destination)
     {
-        int original = textNoteOrder.IndexOf(id);
-        if (original < 0 || destination < 0 || destination >= textNoteOrder.Count || original == destination)
+        var group = textNoteOrder.Where(key => textNoteEntries[key].Archive == textNoteEntries[id].Archive).ToList();
+        int original = group.IndexOf(id);
+        if (original < 0 || destination < 0 || destination >= group.Count || original == destination)
             return false;
 
-        var order = new List<Guid>(textNoteOrder);
-        order.RemoveAt(original);
-        order.Insert(destination, id);
+        group.RemoveAt(original);
+        group.Insert(destination, id);
+        int index = 0;
+        var order = textNoteOrder.Select(key => textNoteEntries[key].Archive == textNoteEntries[id].Archive
+            ? group[index++] : key).ToList();
         if (!TrySaveTextNoteOrder(order))
             return false;
         textNoteOrder = order;
@@ -188,6 +214,20 @@ public partial class App
 
     private void LoadTextNotes()
     {
+        note.References = workspace;
+        workspace.OpenEditor = id => GetTextNote(id)?.EditorView;
+        workspace.Navigate = target =>
+        {
+            RestoreWindowsIfHidden();
+            if (target.Task) return note.EditLinkedTask(target.Document);
+            return GetTextNote(target.Document)?.Navigate(target.Block) == true;
+        };
+        workspace.AddTask = title =>
+        {
+            if (AddTask(new TodoDraft(title, null, new()), out var added) != null ||
+                !Guid.TryParse(added?.Details.Id, out var id)) return null;
+            return workspace.Resolve(new NoteTarget(id, Task: true));
+        };
         bool failed = false;
         Exception? orderError = null;
         var reopen = new List<Guid>();
@@ -199,8 +239,9 @@ public partial class App
                 try
                 {
                     var state = textNoteStore.Read(id);
+                    workspace.Load(id, state);
                     states.Add(id, state);
-                    textNoteEntries.Add(id, state.Title);
+                    textNoteEntries.Add(id, new(state.Title, state.Date!.Value, state.Archive));
                     textNoteOrder.Add(id);
                     if (state.Visible)
                         reopen.Add(id);
@@ -241,19 +282,20 @@ public partial class App
 
     private void RestoreTextNotes()
     {
+        RestoreWindowsIfHidden();
         TextNote? first = null;
         foreach (Guid id in textNoteOrder)
         {
-            if (GetTextNote(id) is not { } textNote)
+            if (textNoteEntries[id].Archive is not null || GetTextNote(id) is not { } textNote)
                 continue;
             textNote.Show(focus: false);
             first ??= textNote;
         }
         first?.Show();
-        if (textNoteEntries.Count == 0)
+        if (first is null)
         {
-            SetNoteVisible(true);
-            note.ShowNotice("暂无文本便签。");
+            SetWindowsVisible(true);
+            note.ShowNotice("暂无未归档便签。");
         }
     }
 

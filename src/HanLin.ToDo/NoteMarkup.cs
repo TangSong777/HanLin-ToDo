@@ -1,0 +1,234 @@
+using System;
+using System.Linq;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
+using ICSharpCode.AvalonEdit.Document;
+using Markdig;
+using Markdig.Parsers;
+using Markdig.Syntax;
+using Markdig.Syntax.Inlines;
+using Markdig.Extensions.Tables;
+
+namespace HanLin.ToDo;
+
+internal sealed class NoteMarkup
+{
+    private static readonly MarkdownPipeline Pipeline = CreatePipeline();
+
+    private static MarkdownPipeline CreatePipeline()
+    {
+        var builder = new MarkdownPipelineBuilder().UsePreciseSourceLocation().UseEmphasisExtras().UsePipeTables();
+        builder.BlockParsers.Replace<ParagraphBlockParser>(new NoteParagraphParser());
+        return builder.Build();
+    }
+
+    // A plain paragraph typed immediately after a pipe table belongs to the next block.
+    // Let Markdig parse both blocks at their original source offsets.
+    private sealed class NoteParagraphParser : ParagraphBlockParser
+    {
+        public override BlockState TryContinue(BlockProcessor processor, Block block)
+        {
+            if (block is ParagraphBlock { Parent: MarkdownDocument } paragraph &&
+                paragraph.Lines.Count >= 2 && !processor.Line.AsSpan().Contains('|'))
+            {
+                var lines = paragraph.Lines.Lines;
+                var separator = lines[1].Slice.AsSpan();
+                if (separator.Contains('|') && separator.Contains('-') &&
+                    !separator.ContainsAnyExcept("|-: \t") && lines[0].Slice.AsSpan().Contains('|'))
+                {
+                    processor.Close(block);
+                    return BlockState.None;
+                }
+            }
+            return base.TryContinue(processor, block);
+        }
+    }
+
+    internal sealed record Mark(int Start, int End, string Style, string? Symbol = null, LinkInline? Link = null);
+    private readonly Dictionary<int, List<Mark>> marks = new();
+    private readonly List<(int Start, int TextStart, int TextEnd, int End)> wrappers = [];
+    private readonly HashSet<int> codeLines = [];
+    internal sealed record Row(Table Table, TableRow? Data, int Columns);
+    internal Dictionary<int, Row> Tables { get; } = new();
+
+    internal Dictionary<int, int> Fences { get; } = new();
+    internal List<LinkInline> Links { get; } = [];
+    internal Dictionary<int, int> Headings { get; } = new();
+
+    internal NoteMarkup(TextDocument document)
+    {
+        var source = document.Text;
+        var markdown = Markdown.Parse(source, Pipeline);
+        void Add(int start, int end, string style, string? symbol = null, LinkInline? link = null)
+        {
+            if (start < 0 || start >= end || end > document.TextLength) return;
+            for (var line = document.GetLineByOffset(start); line != null && line.Offset < end; line = line.NextLine)
+            {
+                if (!marks.TryGetValue(line.LineNumber, out var items))
+                    marks[line.LineNumber] = items = [];
+                items.Add(new(Math.Max(start, line.Offset), Math.Min(end, line.EndOffset), style, symbol, link));
+            }
+        }
+        foreach (var item in markdown.Descendants())
+        {
+            int start = item.Span.Start, end = item.Span.End + 1;
+            if (start < 0 || end > document.TextLength || start >= end) continue;
+            switch (item)
+            {
+                case Table table when table.Parent is MarkdownDocument:
+                    if (!TextNoteAttachmentCatalog.Token.IsMatch(source[start..end]))
+                    {
+                        var rows = table.OfType<TableRow>().ToArray();
+                        int firstLine = document.GetLineByOffset(start).LineNumber;
+                        int last = document.GetLineByOffset(end - 1).LineNumber;
+                        if (rows.Length == 0 || last - firstLine != rows.Length) break;
+                        int columns = rows.Max(row => row.Count);
+                        Tables[firstLine + 1] = new Row(table, null, columns);
+                        for (int index = 0; index < rows.Length; index++)
+                        {
+                            int number = firstLine + index + (index == 0 ? 0 : 1);
+                            Tables[number] = new Row(table, rows[index], columns);
+                        }
+                    }
+                    break;
+                case HeadingBlock heading:
+                    Headings[document.GetLineByOffset(start).LineNumber] = heading.Level;
+                    Add(start, end, "h" + heading.Level);
+                    if (heading.Inline?.FirstChild is { } first)
+                        Add(start, first.Span.Start, "marker");
+                    break;
+                case EmphasisInline emphasis:
+                    int count = emphasis.DelimiterCount;
+                    wrappers.Add((start, start + count, end - count, end));
+                    Add(start, end, emphasis.DelimiterChar == '~' ? "strike" : count == 2 ? "bold" : "italic");
+                    Add(start, start + count, "marker");
+                    Add(end - count, end, "marker");
+                    break;
+                case CodeInline code:
+                    wrappers.Add((start, start + code.DelimiterCount, end - code.DelimiterCount, end));
+                    Add(start, end, "code");
+                    Add(start, start + code.DelimiterCount, "marker");
+                    Add(end - code.DelimiterCount, end, "marker");
+                    break;
+                case CodeBlock:
+                    var firstCodeLine = document.GetLineByOffset(start);
+                    var lastCodeLine = document.GetLineByOffset(end - 1);
+                    if (item is FencedCodeBlock { ClosingFencedCharCount: 0 } open)
+                    {
+                        int lastNumber = Math.Min(document.LineCount, firstCodeLine.LineNumber + open.Lines.Count);
+                        lastCodeLine = document.GetLineByNumber(lastNumber);
+                        end = lastCodeLine.EndOffset;
+                    }
+                    for (int n = firstCodeLine.LineNumber; n <= lastCodeLine.LineNumber; n++)
+                        codeLines.Add(n);
+                    Add(start, end, "code");
+                    if (item is FencedCodeBlock fenced)
+                    {
+                        var opening = document.GetLineByOffset(start);
+                        Add(start, opening.EndOffset, "marker");
+                        var closing = lastCodeLine;
+                        Fences[opening.LineNumber] = closing.LineNumber;
+                        if (fenced.ClosingFencedCharCount > 0 && closing != opening && document.GetText(closing).Trim().StartsWith(new string(fenced.FencedChar, 3)))
+                            Add(closing.Offset, closing.EndOffset, "marker");
+                    }
+                    break;
+                case LinkInline link when link.FirstChild != null && link.LastChild != null:
+                    if (!link.IsImage) Links.Add(link);
+                    wrappers.Add((start, link.FirstChild.Span.Start, link.LastChild.Span.End + 1, end));
+                    Add(start, end, "link", link.Url, link);
+                    foreach (var literal in link.Descendants<LiteralInline>())
+                        if (literal.IsFirstCharacterEscaped && source[literal.Span.Start] == '\\')
+                            Add(literal.Span.Start, literal.Span.Start + 1, "marker");
+                    Add(start, link.FirstChild.Span.Start, "marker");
+                    Add(link.LastChild.Span.End + 1, end, "marker");
+                    break;
+                case ListItemBlock list when list.Parent is ListBlock { IsOrdered: false }:
+                    var line = document.GetLineByOffset(start);
+                    var prefix = document.GetText(start, Math.Min(6, line.EndOffset - start));
+                    if (prefix.Length == 6 && prefix[0] is '-' or '+' or '*' &&
+                        (prefix[1..] == " [ ] " || prefix[1..].Equals(" [x] ", StringComparison.OrdinalIgnoreCase)))
+                        Add(start, start + 5, "marker", prefix[3] == ' ' ? "☐" : "☑");
+                    else if (prefix.Length > 0 && prefix[0] is '-' or '*' or '+')
+                        Add(start, start + 1, "marker", "•");
+                    break;
+                case ThematicBreakBlock:
+                    Add(start, end, "marker", "────────");
+                    break;
+                case QuoteBlock:
+                    Add(start, end, "quote");
+                    for (var row = document.GetLineByOffset(start); row != null && row.Offset < end; row = row.NextLine)
+                        if (document.GetCharAt(row.Offset) == '>')
+                            Add(row.Offset, row.Offset + 1, "marker", "▏");
+                    break;
+            }
+        }
+        foreach (Match match in Regex.Matches(source, "<u>[^\\r\\n]*?</u>", RegexOptions.IgnoreCase))
+        {
+            int end = match.Index + match.Length;
+            if (codeLines.Contains(document.GetLineByOffset(match.Index).LineNumber) ||
+                ForLine(document.GetLineByOffset(match.Index)).Any(m =>
+                    m.Style == "code" && match.Index >= m.Start && match.Index < m.End)) continue;
+            wrappers.Add((match.Index, match.Index + 3, end - 4, end));
+            Add(match.Index, end, "underline");
+            Add(match.Index, match.Index + 3, "marker");
+            Add(end - 4, end, "marker");
+        }
+        wrappers.Sort((a, b) => a.Start.CompareTo(b.Start));
+    }
+
+    internal bool IsCodeLine(int number) => codeLines.Contains(number);
+
+    internal readonly record struct EditRange(int Start, int End, string Close = "", string Open = "",
+        string CopyPrefix = "", string CopySuffix = "");
+
+    internal EditRange CompleteSelection(TextDocument document, int start, int end)
+    {
+        // Expand innermost formatting first, including hidden delimiters at either edge.
+        for (int i = wrappers.Count - 1; i >= 0; i--)
+        {
+            var span = wrappers[i];
+            if (end <= span.Start || start >= span.End) continue;
+            if (end <= span.TextStart && start < span.Start)
+                end = span.Start;
+            else if (start >= span.TextEnd && end > span.End)
+                start = span.End;
+            else if (start <= span.TextStart && end >= span.TextEnd)
+            {
+                start = Math.Min(start, span.Start);
+                end = Math.Max(end, span.End);
+            }
+            else if (start >= span.Start && start < span.TextStart && end <= span.TextEnd)
+                start = span.TextStart;
+            else if (end > span.TextEnd && end <= span.End && start >= span.TextStart)
+                end = span.TextEnd;
+        }
+        if (end <= start) return new EditRange(end, end);
+
+        // If a selection crosses an inline boundary, keep its other half well formed.
+        string close = "", open = "", copyPrefix = "", copySuffix = "";
+        foreach (var span in wrappers)
+        {
+            if (span.Start >= end) break;
+            if (span.End <= start) continue;
+            bool leaves = start > span.TextStart && start < span.TextEnd && end >= span.End;
+            bool enters = end > span.TextStart && end < span.TextEnd && start <= span.Start;
+            if (!leaves && !enters) continue;
+            string prefix = document.GetText(span.Start, span.TextStart - span.Start);
+            string suffix = document.GetText(span.TextEnd, span.End - span.TextEnd);
+            if (leaves)
+            {
+                close = suffix + close;
+                copyPrefix += prefix;
+            }
+            else
+            {
+                open += prefix;
+                copySuffix = suffix + copySuffix;
+            }
+        }
+        return new EditRange(start, end, close, open, copyPrefix, copySuffix);
+    }
+
+    internal IEnumerable<Mark> ForLine(DocumentLine line) =>
+        Tables.ContainsKey(line.LineNumber) ? [] : marks.GetValueOrDefault(line.LineNumber) ?? [];
+}

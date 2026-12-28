@@ -10,17 +10,19 @@ using System.Threading;
 
 namespace HanLin.ToDo;
 
-internal enum NoteTitleFont { YueHei, Body, YaHei, SimSun }
+internal enum NoteTitleFont { YueHei, Body, YaHei, SimSun, SourceHanSans }
 internal enum NoteColorMode { System, Light, Dark }
 
 internal static class NoteFonts
 {
     public const string YaHei = "Microsoft YaHei UI";
+    public const string SourceHanSans = "Source Han Sans SC";
     public const string SimSun = "SimSun";
     public const string YueHei = "YueHei";
 
     public static string Normalize(string? value) => value switch
     {
+        SourceHanSans => SourceHanSans,
         SimSun => SimSun,
         YueHei => YueHei,
         _ => YaHei
@@ -28,6 +30,7 @@ internal static class NoteFonts
 
     public static NoteTitleFont TitleFrom(string font) => font switch
     {
+        SourceHanSans => NoteTitleFont.SourceHanSans,
         SimSun => NoteTitleFont.SimSun,
         YueHei => NoteTitleFont.YueHei,
         _ => NoteTitleFont.YaHei
@@ -39,24 +42,29 @@ internal sealed record NoteTheme
     public const int DefaultWidth = 236;
     public const int DefaultHeight = 411;
     public const int DefaultTextSize = 14;
+    public const int DefaultLineGap = 4;
+    public const int MaximumLineGap = 16;
     public const int DefaultRowPadding = 6;
     public const int MinimumScale = 75;
     public const int MaximumScale = 160;
     public const int MaximumDimension = 16384;
 
-    public string Accent { get; init; } = "#E48887";
+    public const string DefaultAccent = "#E48887";
+
+    public string Accent { get; init; } = DefaultAccent;
     public string Surface { get; init; } = "#FFFCF9";
     public NoteColorMode ColorMode { get; init; }
     public string Font { get; init; } = NoteFonts.YaHei;
     public NoteTitleFont TitleFont { get; init; } = NoteTitleFont.YueHei;
     public int Size { get; init; } = DefaultTextSize;
+    public int LineGap { get; init; } = DefaultLineGap;
     public int Radius { get; init; } = 8;
     public int Padding { get; init; } = DefaultRowPadding;
     public int Width { get; init; } = DefaultWidth;
     public int Height { get; init; } = DefaultHeight;
     public int Scale { get; init; } = 100;
 
-    internal int MinimumWidth => (int)Math.Ceiling(236 * Scale / 100.0);
+    internal int MinimumWidth => (int)Math.Ceiling((Math.Max(126, 46 + 4 * (Size + 4)) * Scale / 100.0) + 2 * DesktopNoteView.ShadowMargin);
     internal int MinimumHeight => (int)Math.Ceiling(185 * Scale / 100.0);
 
     public NoteTheme Normalize(bool preserveSize = false)
@@ -64,18 +72,20 @@ internal sealed record NoteTheme
         string font = NoteFonts.Normalize(Font);
         var normalized = this with
         {
-            Accent = IsColor(Accent) ? Accent : "#E48887",
+            Accent = IsColor(Accent) ? Accent : DefaultAccent,
             Surface = IsColor(Surface) ? Surface : "#FFFCF9",
             ColorMode = Enum.IsDefined(ColorMode) ? ColorMode : NoteColorMode.System,
             Font = font,
             TitleFont = TitleFont switch
             {
+                NoteTitleFont.SourceHanSans => NoteTitleFont.SourceHanSans,
                 NoteTitleFont.Body => NoteFonts.TitleFrom(font),
                 NoteTitleFont.YaHei => NoteTitleFont.YaHei,
                 NoteTitleFont.SimSun => NoteTitleFont.SimSun,
                 _ => NoteTitleFont.YueHei
             },
             Size = Math.Clamp(Size, 13, 22),
+            LineGap = Math.Clamp(LineGap, 0, MaximumLineGap),
             Radius = Math.Clamp(Radius, 0, 24),
             Padding = Math.Clamp(Padding, 2, 14),
             Scale = Math.Clamp(Scale, MinimumScale, MaximumScale)
@@ -152,6 +162,8 @@ internal sealed record NotePreferences
     public bool Pinned { get; init; }
     public bool ShowCompleted { get; init; }
     public bool AnimationsEnabled { get; init; } = true;
+    // A missing flag in pre-2.2 settings means the existing startup entry is authoritative.
+    public bool? StartWithWindows { get; init; }
     public bool DefaultTextNotePinned { get; init; } = true;
     public string TaskView { get; init; } = TodoViews.All;
     public TaskSort Sort { get; init; } = TaskSort.Due;
@@ -186,7 +198,7 @@ internal sealed class PreferencesFile(string path)
     {
         warning = null;
         if (!File.Exists(path))
-            return new();
+            return new() { StartWithWindows = true };
         try
         {
             var preferences = JsonSerializer.Deserialize<NotePreferences>(File.ReadAllText(path)) ?? new();

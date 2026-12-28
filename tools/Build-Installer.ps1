@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\installer\output'),
-    [string]$StagingDirectory = (Join-Path $PSScriptRoot '..\obj\installer'),
+    [string]$StagingDirectory = (Join-Path ([IO.Path]::GetTempPath()) 'HanLin-build\ToDo\installer'),
     [string]$DotNet = 'dotnet',
     [string]$Iscc
 )

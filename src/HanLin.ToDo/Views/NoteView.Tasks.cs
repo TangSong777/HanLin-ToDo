@@ -153,12 +153,13 @@ internal sealed partial class NoteView
         quickDeadlineRow.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
         quickDeadlineRow.ColumnDefinitions.Add(new() { Width = new GridLength(75) });
         quickDeadlineRow.ColumnDefinitions.Add(new() { Width = new GridLength(30) });
-        quickDeadlineLabel = Ui.Text("", 12, "MutedBrush");
+        quickDeadlineLabel = Label("", 12, "MutedBrush");
         quickDeadlineLabel.TextTrimming = TextTrimming.CharacterEllipsis;
         quickDeadlineLabel.VerticalAlignment = VerticalAlignment.Center;
         quickDeadlineLabel.Margin = new Thickness(8, 0, 4, 0);
         quickDeadlineRow.Children.Add(quickDeadlineLabel);
-        quickTime = new DeadlineTimeBox { FontSize = 12 };
+        quickTime = new DeadlineTimeBox();
+        quickTime.SetResourceReference(Control.FontSizeProperty, "NoteSize12");
         quickTime.AutomationName("快速截止时间");
         Grid.SetColumn(quickTime, 1);
         quickDeadlineRow.Children.Add(quickTime);
@@ -248,7 +249,7 @@ internal sealed partial class NoteView
         viewButton.Padding = new Thickness(4, 1, 4, 1);
         viewButton.MinHeight = 25;
         var content = new StackPanel { Orientation = Orientation.Horizontal };
-        viewLabel = Ui.Text("全部", 12, "MutedBrush");
+        viewLabel = Label("全部", 12, "MutedBrush");
         viewLabel.VerticalAlignment = VerticalAlignment.Center;
         viewLabel.TextTrimming = TextTrimming.CharacterEllipsis;
         viewLabel.MaxWidth = 92;
@@ -383,6 +384,11 @@ internal sealed partial class NoteView
     {
         menu.Items.Clear();
         menu.Items.Add(Menu("编辑待办", () => BeginEdit(item), icon: "pencil", gesture: "F2"));
+        if (Guid.TryParse(item.Details.Id, out var id))
+        {
+            menu.Items.Add(Menu("复制待办引用", () => CopyReference(new NoteTarget(id, Task: true), item.Title)));
+            AddBacklinks(menu, id, true);
+        }
         menu.Items.Add(Menu("复制任务", () => DuplicateRequested?.Invoke(item), icon: "copy", gesture: "Ctrl+D"));
         menu.Items.Add(MenuDivider());
         AddAttachmentMenuItems(menu, item);
@@ -422,11 +428,11 @@ internal sealed partial class NoteView
 
     private Border CreateUndoToast()
     {
-        var message = Ui.Text("已移入回收站", 11, "InkBrush");
+        var message = Label("已移入回收站", 11, "InkBrush");
         message.VerticalAlignment = VerticalAlignment.Center;
         var undo = Ui.Button("撤销", UndoDelete);
         undo.AutomationName("撤销删除");
-        undo.FontSize = 11;
+        undo.SetResourceReference(Control.FontSizeProperty, "NoteSize11");
         undo.FontWeight = FontWeights.SemiBold;
         undo.MinHeight = 22;
         undo.Margin = new Thickness(4, 0, 0, 0);
@@ -492,7 +498,7 @@ internal sealed partial class NoteView
             restore.AutomationName("恢复 " + item.Title);
             DockPanel.SetDock(restore, Dock.Right);
             row.Children.Add(restore);
-            var title = Ui.Text(item.Title, settings.Theme.Size, "MutedBrush");
+            var title = Ui.Text(item.Title, TypeSizes.Body, "MutedBrush");
             title.VerticalAlignment = VerticalAlignment.Center;
             title.TextWrapping = TextWrapping.Wrap;
             row.Children.Add(title);
@@ -500,13 +506,13 @@ internal sealed partial class NoteView
         }
         if (trash.Length == 0)
         {
-            var empty = Ui.Text("回收站是空的", 14, "MutedBrush");
+            var empty = Label("回收站是空的", 14, "MutedBrush");
             empty.Margin = new Thickness(6, 12, 6, 10);
             pending.Children.Add(empty);
         }
         else if (recent.Length < trash.Length)
         {
-            var hint = Ui.Text("仅显示最近 " + TrashRowLimit + " 条，共 " + trash.Length + " 条。", 11, "MutedBrush");
+            var hint = Label("仅显示最近 " + TrashRowLimit + " 条，共 " + trash.Length + " 条。", 11, "MutedBrush");
             hint.Margin = new Thickness(6, 2, 6, 6);
             pending.Children.Add(hint);
         }
@@ -576,7 +582,7 @@ internal sealed partial class NoteView
     {
         var grid = new Grid();
         grid.Children.Add(input);
-        var hint = Ui.Text(display, 13, "MutedBrush");
+        var hint = Label(display, 13, "MutedBrush");
         hint.VerticalAlignment = VerticalAlignment.Center;
         hint.Margin = new Thickness(input.Padding.Left + input.BorderThickness.Left, 0,
             input.Padding.Right + input.BorderThickness.Right, 0);

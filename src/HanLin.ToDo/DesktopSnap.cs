@@ -59,7 +59,7 @@ internal static class DesktopSnap
             int otherEnd = horizontal ? reference.Right : reference.Bottom;
             int gap = Distance(card, reference);
             int sizeLimit = active?.Target == target.Handle ? sizeRange + threshold : sizeRange;
-            if (!moving && gap <= sizeLimit)
+            if (!moving && target.Handle != IntPtr.Zero && gap <= sizeLimit)
             {
                 int size = otherEnd - otherStart;
                 int currentSize = end - start;

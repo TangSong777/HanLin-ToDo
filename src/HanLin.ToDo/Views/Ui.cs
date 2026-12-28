@@ -14,7 +14,10 @@ internal static class Ui
 {
     public const int FastMotion = 130;
     private static readonly Lazy<FontFamily?> YueHei = new(() => Fonts.SystemFontFamilies.FirstOrDefault(family =>
-        family.Source is "MF YueHei (Noncommercial)" or "造字工房悦黑（非商用）"));
+        (family.Source is "MF YueHei (Noncommercial)" or "造字工房悦黑（非商用）") &&
+        new Typeface(family, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal)
+            .TryGetGlyphTypeface(out var face) && face.Weight == FontWeights.Normal &&
+        face.StyleSimulations == StyleSimulations.None));
     private static ToolTip? openTip;
 
     static Ui()
@@ -26,6 +29,15 @@ internal static class Ui
             {
                 if (ReferenceEquals(openTip, sender))
                     openTip = null;
+            }));
+        // A scroll clip resets ClearType on layered windows. Opt the content back in after the clip.
+        EventManager.RegisterClassHandler(typeof(ScrollContentPresenter), FrameworkElement.LoadedEvent,
+            new RoutedEventHandler((sender, _) =>
+            {
+                var presenter = (ScrollContentPresenter)sender;
+                if (TextOptions.GetTextRenderingMode(presenter) == TextRenderingMode.ClearType &&
+                    VisualTreeHelper.GetChildrenCount(presenter) > 0)
+                    RenderOptions.SetClearTypeHint(VisualTreeHelper.GetChild(presenter, 0), ClearTypeHint.Enabled);
             }));
         EventManager.RegisterClassHandler(typeof(ScrollViewer), ScrollViewer.ScrollChangedEvent,
             new ScrollChangedEventHandler((sender, args) =>
@@ -43,16 +55,25 @@ internal static class Ui
             tip.IsOpen = false;
     }
 
-    public static bool HasYueHei => YueHei.Value is not null;
+    public static bool HasSourceHanSans { get; } =
+        Fonts.SystemFontFamilies.Any(family => family.Source == NoteFonts.SourceHanSans);
 
-    public static FontFamily Resolve(string font) =>
-        font == NoteFonts.YueHei ? YueHei.Value ?? new FontFamily(NoteFonts.YaHei) : new FontFamily(font);
+    public static bool HasYueHei => YueHei.Value is not null;
+    public static bool IsYueHei(FontFamily family) => family == YueHei.Value;
+
+    public static FontFamily Resolve(string font) => font switch
+    {
+        NoteFonts.YueHei => YueHei.Value ?? new FontFamily(NoteFonts.YaHei),
+        NoteFonts.SourceHanSans when !HasSourceHanSans => new FontFamily(NoteFonts.YaHei),
+        _ => new FontFamily(font)
+    };
     public static bool AnimationsEnabled { get; set; } = true;
     public static bool MotionEnabled => AnimationsEnabled && SystemParameters.ClientAreaAnimation && SystemParameters.UIEffects;
 
     /// <summary>主题每换一次就 +1；缓存下来的样式/画刷据此判断是否失效。</summary>
     public static int ThemeVersion { get; private set; }
     public static NoteColorMode ColorMode { get; private set; }
+    public static ResourceDictionary WindowPalette { get; private set; } = new();
     public static bool IsDark(NoteColorMode mode) => !SystemParameters.HighContrast && (mode switch
     {
         NoteColorMode.Dark => true,
@@ -69,44 +90,79 @@ internal static class Ui
             ColorMode = theme.ColorMode;
         Color surface = SystemParameters.HighContrast ? SystemColors.WindowColor
             : dark ? ColorFrom("#221D1A") : ColorFrom(theme.Surface);
-        Color accent = ColorFrom(theme.Accent);
-        Color ink = SystemParameters.HighContrast ? SystemColors.WindowTextColor : ContrastInk(surface);
+        Color accent = dark && theme.Accent == NoteTheme.DefaultAccent ? ColorFrom("#F09A99") : ColorFrom(theme.Accent);
+        Color ink = SystemParameters.HighContrast ? SystemColors.WindowTextColor : dark ? ColorFrom("#F2EAE4") : ContrastInk(surface);
+        Color Shade(string darkColor, Color lightColor) => dark ? ColorFrom(darkColor) : lightColor;
         bool pale = Luminance(surface) > 0.65;
-        var resources = palette ?? Application.Current.Resources;
+        var resources = palette ?? new ResourceDictionary();
         var titleFont = theme.TitleFont switch
         {
+            NoteTitleFont.SourceHanSans => Resolve(NoteFonts.SourceHanSans),
             NoteTitleFont.SimSun => new FontFamily(NoteFonts.SimSun),
             NoteTitleFont.YaHei => new FontFamily(NoteFonts.YaHei),
             _ => YueHei.Value
         };
-        resources["TitleFontFamily"] = titleFont ?? Resolve(theme.Font);
-        resources["TitleFontWeight"] = theme.TitleFont == NoteTitleFont.YueHei && titleFont is not null
-            ? FontWeights.Normal : FontWeights.SemiBold;
-        resources["SurfaceBrush"] = Brush(surface);
+        var resolvedTitle = titleFont ?? Resolve(theme.Font);
+        resources["TitleFontFamily"] = resolvedTitle;
+        resources["TitleFontWeight"] = resolvedTitle.Source == NoteFonts.SimSun ||
+            (theme.TitleFont == NoteTitleFont.YueHei && titleFont is not null)
+            ? FontWeights.Normal : resolvedTitle.Source == NoteFonts.SourceHanSans ? FontWeights.Medium : FontWeights.SemiBold;
+        Brush surfaceBrush = Brush(surface);
+        Brush headerBrush = new LinearGradientBrush(
+            [new(Shade("#422E2A", Mix(surface, accent, 0.17)), 0), new(surface, 0.33), new(surface, 1)],
+            new Point(0, 0), new Point(0.18, 1));
+        resources["SurfaceBrush"] = surfaceBrush;
         resources["SettingsCanvasBrush"] = Brush(SystemParameters.HighContrast ? surface
             : ColorFrom(dark ? "#1A1614" : "#F4EFEA"));
-        resources["HeaderBrush"] = new LinearGradientBrush(
-            [new(Mix(surface, accent, 0.17), 0), new(surface, 0.33), new(surface, 1)],
-            new Point(0, 0), new Point(0.18, 1));
+        resources["HeaderBrush"] = headerBrush;
+        resources["NoteTitleBrush"] = dark
+            ? new LinearGradientBrush(ColorFrom("#422E2A"), ColorFrom("#302522"), new Point(0, 0), new Point(1, 0))
+            : headerBrush;
+        resources["NoteFooterBrush"] = dark ? Brush(ColorFrom("#28211E")) : surfaceBrush;
+        resources["NotePaperBrush"] = dark ? Brush(ColorFrom("#1A1614")) : surfaceBrush;
+        resources["FieldBrush"] = dark ? Brush(ColorFrom("#2C2420")) : surfaceBrush;
+        resources["NoteOutlineBrush"] = dark ? Brush(ColorFrom("#594841")) :
+            SystemParameters.HighContrast ? SystemColors.WindowTextBrush : Brushes.Transparent;
+        resources["WindowOutlineBrush"] = SystemParameters.HighContrast ? SystemColors.WindowTextBrush
+            : Brush(ColorFrom(dark ? "#A98277" : "#A77A72"));
         resources["DockDividerBrush"] = Brush(Mix(surface, ink, SystemParameters.HighContrast ? 0.65 : 0.24));
         resources["AccentBrush"] = Brush(accent);
+        resources["NoteSelectionBrush"] = SystemParameters.HighContrast ? SystemColors.HighlightBrush
+            : Brush(Shade("#704244", Mix(surface, accent, 0.46)));
+        resources["NoteInlineBrush"] = Brush(Color.FromArgb(36, accent.R, accent.G, accent.B));
         resources["AccentInkBrush"] = Brush(ContrastInk(accent));
         resources["InkBrush"] = Brush(ink);
-        resources["MutedBrush"] = Brush(pale ? ColorFrom("#736460") : ink);
-        resources["CheckBrush"] = Brush(pale ? ColorFrom("#8F7C76") : ink);
+        resources["NoteTextBrush"] = theme.Font == NoteFonts.SourceHanSans && !SystemParameters.HighContrast && (dark || pale)
+            ? Brush(ColorFrom(dark ? "#EBEBEB" : "#252931")) : resources["InkBrush"];
+        resources["MutedBrush"] = Brush(Shade("#B5A49C", pale ? ColorFrom("#736460") : ink));
+        resources["CheckBrush"] = Brush(Shade("#B5A49C", pale ? ColorFrom("#8F7C76") : ink));
         resources["OverdueBrush"] = Brush(dark ? ColorFrom("#FDAFAB") : pale ? ColorFrom("#93444D") : ink);
-        resources["TintBrush"] = Brush(Mix(surface, accent, 0.12));
-        resources["RowHoverBrush"] = Brush(Mix(surface, accent, 0.06));
-        resources["HoverBrush"] = Brush(Mix(surface, accent, 0.24));
-        resources["PressBrush"] = Brush(Mix(surface, accent, 0.37));
+        resources["NoteLinkBrush"] = SystemParameters.HighContrast ? SystemColors.HotTrackBrush
+            : Brush(ColorFrom(dark || Luminance(surface) < 0.24 ? "#FDAFAB" : "#853643"));
+        resources["TintBrush"] = Brush(Shade("#392B26", Mix(surface, accent, 0.12)));
+        resources["RowHoverBrush"] = Brush(Shade("#2D2521", Mix(surface, accent, 0.06)));
+        resources["HoverBrush"] = Brush(Shade("#342923", Mix(surface, accent, 0.24)));
+        resources["PressBrush"] = Brush(Shade("#42322C", Mix(surface, accent, 0.37)));
         resources["AccentHoverBrush"] = Brush(Mix(accent, ink, 0.09));
         resources["AccentPressBrush"] = Brush(Mix(accent, ink, 0.14));
-        resources["EdgeBrush"] = Brush(Mix(surface, ink, 0.15));
-        resources["LineBrush"] = Brush(Mix(surface, ink, 0.07));
-        resources["TipSurfaceBrush"] = SystemParameters.HighContrast ? SystemColors.InfoBrush : resources["SurfaceBrush"];
+        resources["EdgeBrush"] = Brush(Shade("#4A3C36", Mix(surface, ink, 0.15)));
+        resources["LineBrush"] = Brush(Shade("#332B27", Mix(surface, ink, 0.07)));
+        resources["ScrollThumbBrush"] = dark ? Brush(ColorFrom("#594841")) : resources["EdgeBrush"];
+        resources["ScrollThumbHoverBrush"] = dark ? Brush(ColorFrom("#7C645B")) : resources["CheckBrush"];
+        resources["TipSurfaceBrush"] = SystemParameters.HighContrast ? SystemColors.InfoBrush : surfaceBrush;
         resources["TipInkBrush"] = SystemParameters.HighContrast ? SystemColors.InfoTextBrush : resources["InkBrush"];
         resources["TipEdgeBrush"] = SystemParameters.HighContrast ? SystemColors.InfoTextBrush : resources["EdgeBrush"];
-        ++ThemeVersion;
+        if (palette is null)
+        {
+            var dictionaries = Application.Current.Resources.MergedDictionaries;
+            int previousPalette = dictionaries.IndexOf(WindowPalette);
+            if (previousPalette < 0)
+                dictionaries.Add(resources);
+            else
+                dictionaries[previousPalette] = resources;
+            WindowPalette = resources;
+            ++ThemeVersion;
+        }
     }
 
     public static void ConfigureText(FrameworkElement root)
@@ -114,7 +170,7 @@ internal static class Ui
         root.UseLayoutRounding = true;
         root.SnapsToDevicePixels = true;
         TextOptions.SetTextFormattingMode(root, TextFormattingMode.Display);
-        TextOptions.SetTextHintingMode(root, TextHintingMode.Fixed);
+        TextOptions.SetTextRenderingMode(root, TextRenderingMode.ClearType);
     }
 
     public static void FadeDecoration(UIElement decoration, double from, double to) => Fade(decoration, from, to, 140);
@@ -305,8 +361,8 @@ internal static class Ui
     public static TextBlock Text(string text, double? size = null, string? brush = null)
     {
         var block = new TextBlock { Text = text };
-        if (size is double points)
-            block.FontSize = points;
+        if (size is double dips)
+            block.FontSize = dips;
         if (brush is not null)
             block.SetResourceReference(TextBlock.ForegroundProperty, brush);
         return block;
@@ -380,6 +436,7 @@ internal static class Ui
     private static string GlyphData(string icon) =>
         icon switch
         {
+            "archive" => "M 1.5,2 H 12.5 V 5 H 1.5 Z M 2.5,5 V 12 H 11.5 V 5 M 5.5,7.5 H 8.5",
             "plus" => "M 2,7 H 12 M 7,2 V 12",
             "lock" => "M 4,6 V 4 A 3,3 0 0 1 10,4 V 6 M 2.5,6 H 11.5 V 12.5 H 2.5 Z",
             "unlock" => "M 4,6 V 3.7 A 3,3 0 0 1 9.7,2.6 M 2.5,6 H 11.5 V 12.5 H 2.5 Z",

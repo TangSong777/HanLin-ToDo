@@ -14,32 +14,49 @@ namespace HanLin.ToDo;
 internal sealed partial class TextNoteView : DesktopNoteView
 {
     private readonly TextBox caption;
-    private readonly RichTextBox editor;
+    private readonly TextNoteEditor editor;
     private readonly TextBlock hint = Ui.Text("写点什么…", brush: "MutedBrush");
-    private readonly TextBlock notice = Ui.Text("", StatusTextSize, "OverdueBrush");
-    private readonly Button bold;
-    private readonly Button italic;
-    private readonly Button underline;
+    private readonly TextBlock notice = Label("", 12, "OverdueBrush");
     private readonly TextBox titleInput;
     private bool committingTitle;
-    private bool empty = true;
+    private int? previewGap;
 
     public event Action? CloseRequested;
     public event Action? Edited;
     public Func<string, bool>? SaveTitle { get; set; }
 
-    public TextNoteView(string title, byte[]? rtf, TextNotePart[][]? content = null) : this(new TextBox
+    public TextNoteView(string title, byte[]? rtf, TextNotePart[][]? content = null,
+        Guid id = default, BlockKey[]? keys = null, NoteWorkspace? workspace = null) : this(new TextBox
     {
         Text = title,
         IsReadOnly = true,
         Style = (Style)Application.Current.FindResource("TextNoteCaption")
-    }, rtf, content)
+    }, rtf, content, id, keys, workspace)
     {
     }
 
-    private TextNoteView(TextBox caption, byte[]? rtf, TextNotePart[][]? content) : base(caption)
+    private TextNoteView(TextBox caption, byte[]? rtf, TextNotePart[][]? content, Guid id, BlockKey[]? keys, NoteWorkspace? workspace) : base(caption)
     {
         this.caption = caption;
+        // Preserve the full selectable name and use WPF's glyph-aware ellipsis when clipped.
+        var trimmed = new TextBlock
+        {
+            TextTrimming = TextTrimming.CharacterEllipsis, IsHitTestVisible = false,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        trimmed.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding("Text") { Source = caption });
+        CaptionArea.Children.Add(trimmed);
+        void UpdateCaption()
+        {
+            bool shorten = !caption.IsKeyboardFocusWithin && caption.Visibility == Visibility.Visible &&
+                caption.ExtentWidth > caption.ViewportWidth + 0.5;
+            trimmed.Visibility = shorten ? Visibility.Visible : Visibility.Collapsed;
+            caption.Opacity = shorten ? 0 : 1;
+        }
+        caption.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler((_, _) => UpdateCaption()));
+        caption.IsKeyboardFocusWithinChanged += (_, _) => UpdateCaption();
+        caption.IsVisibleChanged += (_, _) => UpdateCaption();
+        UpdateCaption();
         titleInput = new TextBox
         {
             Style = caption.Style,
@@ -49,131 +66,113 @@ internal sealed partial class TextNoteView : DesktopNoteView
         };
         titleInput.AutomationName("文本便签标题");
         Layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        Layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
         Layout.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
+        AddMetadata();
         Layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
         HeaderActions.Children.Add(Ui.Button("关闭文本便签", () => CloseRequested?.Invoke(), "close"));
 
-        var paragraph = new Style(typeof(Paragraph));
-        paragraph.Setters.Add(new Setter(Block.MarginProperty, new Thickness(0)));
-        var document = new FlowDocument(new Paragraph())
+        editor = new TextNoteEditor(DisplayAttachment)
         {
-            PagePadding = new Thickness(0),
-            ColumnWidth = double.PositiveInfinity
-        };
-        document.Resources[typeof(Paragraph)] = paragraph;
-        editor = new RichTextBox(document)
-        {
-            Style = (Style)Application.Current.FindResource("TextNoteEditor"),
-            Margin = new Thickness(11, 8, 6, 4),
-            UndoLimit = 96
+            Margin = new Thickness(11, 5, 6, 4)
         };
         editor.AutomationName("便签正文");
-        if (content is not null)
-        {
-            RestoreContent(content);
-        }
-        else if (rtf is { Length: > 0 })
-        {
-            using var stream = new MemoryStream(rtf, writable: false);
-            Body.Load(stream, DataFormats.Rtf);
-            ClearSourceAppearance();
-        }
-        editor.CaretPosition = document.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
-        empty = DocumentIsEmpty();
-        editor.IsUndoEnabled = false;
-        editor.IsUndoEnabled = true;
+        content = ReadContent(content, rtf);
+        editor.Text = LoadMarkdown(content);
+        editor.CaretOffset = 0;
+        editor.Connect(id, keys, workspace, ShowNotice, content);
         SetupTitleEditor();
 
         hint.Margin = new Thickness(11, 8, 0, 0);
         hint.IsHitTestVisible = false;
         hint.VerticalAlignment = VerticalAlignment.Top;
         var body = new Grid { Children = { editor, hint } };
-        Grid.SetRow(body, 1);
+        body.SetResourceReference(Panel.BackgroundProperty, "NotePaperBrush");
+        Grid.SetRow(body, 2);
         Layout.Children.Add(body);
-
         var formats = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        formats.VerticalAlignment = VerticalAlignment.Center;
-        bold = FormatButton("加粗 (Ctrl+B)", "bold", EditingCommands.ToggleBold);
-        italic = FormatButton("斜体 (Ctrl+I)", "italic", EditingCommands.ToggleItalic);
-        underline = FormatButton("下划线 (Ctrl+U)", "underline", EditingCommands.ToggleUnderline);
-        formats.Children.Add(bold);
-        formats.Children.Add(italic);
-        formats.Children.Add(underline);
+        formats.Children.Add(Ui.Button("加粗 (Ctrl+B)", () => Wrap("**"), "bold"));
+        formats.Children.Add(Ui.Button("斜体 (Ctrl+I)", () => Wrap("*"), "italic"));
+        formats.Children.Add(Ui.Button("下划线 (Ctrl+U)", () => Wrap("<u>", "</u>"), "underline"));
+        foreach (Button format in formats.Children) format.Focusable = false;
         formats.Children.Add(Ui.Button("插入图像", ChooseImage, "image"));
+        formats.Children.Add(sourceButton);
+        formats.Children.Add(Ui.Button("插入引用 (Ctrl+K)", () => Choose("文档"), "paperclip"));
+        formats.Children.Add(Ui.Button("块操作 (Ctrl+/)", () => Choose("命令"), "plus"));
+        sourceButton.Click += (_, _) => ToggleSource();
         var footer = new DockPanel();
         DockPanel.SetDock(ResizeGrip, Dock.Right);
         DockPanel.SetDock(formats, Dock.Left);
         footer.Children.Add(ResizeGrip);
+        var more = OverflowButton(formats);
+        more.Focusable = false;
+        DockPanel.SetDock(more, Dock.Left);
+        footer.Children.Add(more);
         footer.Children.Add(formats);
+        footer.SizeChanged += (_, args) =>
+        {
+            bool compact = args.NewSize.Width < formats.Children.Count * 30 + 30;
+            formats.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            more.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+        };
         notice.VerticalAlignment = VerticalAlignment.Center;
         notice.TextTrimming = TextTrimming.CharacterEllipsis;
         notice.Margin = new Thickness(5, 0, 0, 0);
-        footer.Children.Add(notice);
+        notice.Visibility = Visibility.Collapsed;
         var footerBand = MakeFooter(footer);
-        Grid.SetRow(footerBand, 2);
+        Grid.SetRow(footerBand, 3);
         Layout.Children.Add(footerBand);
+        var message = new Border
+        {
+            Child = notice, HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(6),
+            CornerRadius = new CornerRadius(5), IsHitTestVisible = false
+        };
+        message.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
+        message.SetBinding(VisibilityProperty, new System.Windows.Data.Binding("Visibility") { Source = notice });
+        notice.TextWrapping = TextWrapping.Wrap;
+        body.Children.Add(message);
 
-        SetupEditMenu(editor);
-        editor.AllowDrop = true;
-        editor.PreviewDragOver += PreviewFileDrop;
-        editor.PreviewDrop += DropFiles;
-        editor.AddHandler(PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler(OpenInline), true);
-        CommandManager.AddPreviewCanExecuteHandler(editor, (_, args) =>
+        SetupBlocks(body, formats);
+        body.Children.Add(new TableHandles(editor, body));
+        foreach (Button action in formats.Children) action.Focusable = false;
+        SetupMarkdown();
+        editor.TextChanged += (_, _) =>
         {
-            if (args.Command != ApplicationCommands.Paste || !Clipboard.ContainsFileDropList())
-                return;
-            args.CanExecute = true;
-            args.Handled = true;
-        });
-        CommandManager.AddPreviewExecutedHandler(editor, (_, args) =>
-        {
-            if (args.Command != ApplicationCommands.Paste || !Clipboard.ContainsFileDropList() ||
-                Clipboard.GetDataObject() is not { } clipboard)
-                return;
-            var paths = ClipboardPaths(clipboard);
-            if (paths.Length == 0)
-                return;
-            args.Handled = true;
-            InsertLinks(paths);
-        });
-        DataObject.AddPastingHandler(editor, (_, args) =>
-        {
-            if (!args.IsDragDrop && ClipboardPaths(args.DataObject) is { Length: > 0 } paths)
-            {
-                args.CancelCommand();
-                InsertLinks(paths);
-                return;
-            }
-            // Notes accept text from the clipboard. Formatting stays under the editor's controls.
-            if (args.IsDragDrop || !args.DataObject.GetDataPresent(DataFormats.UnicodeText, autoConvert: true))
-            {
-                args.CancelCommand();
-                return;
-            }
-            args.DataObject = new DataObject(DataFormats.UnicodeText,
-                args.DataObject.GetData(DataFormats.UnicodeText, autoConvert: true) as string ?? "");
-            args.FormatToApply = DataFormats.UnicodeText;
-        });
-        editor.TextChanged += (_, _) => Edited?.Invoke();
-        editor.IsKeyboardFocusWithinChanged += (_, _) => RefreshHint(
-            !editor.IsKeyboardFocusWithin ? DocumentIsEmpty() : empty);
-        editor.SelectionChanged += (_, _) => RefreshFormats();
-        editor.AddHandler(CommandManager.ExecutedEvent, new ExecutedRoutedEventHandler((_, args) =>
-        {
-            // The typing style can change with an empty selection, without changing the document yet.
-            if (args.Command == EditingCommands.ToggleBold || args.Command == EditingCommands.ToggleItalic ||
-                args.Command == EditingCommands.ToggleUnderline)
-                RefreshFormats();
-        }), handledEventsToo: true);
-        RefreshHint(empty);
-        RefreshFormats();
+            RefreshHint();
+            QueueIndex();
+            Edited?.Invoke();
+        };
+        editor.IsKeyboardFocusWithinChanged += (_, _) => RefreshHint();
+        RefreshHint();
     }
 
-    private TextRange Body => new(editor.Document.ContentStart, editor.Document.ContentEnd);
+    internal static TextNotePart[][] ReadContent(TextNotePart[][]? content, byte[]? rtf)
+    {
+        if (content != null) return content;
+        if (rtf is not { Length: > 0 }) return [];
+        var legacy = new FlowDocument();
+        using var stream = new MemoryStream(rtf, writable: false);
+        new TextRange(legacy.ContentStart, legacy.ContentEnd).Load(stream, DataFormats.Rtf);
+        return legacy.Blocks.OfType<Paragraph>().Select(p => CaptureInlines(p.Inlines).ToArray()).ToArray();
+    }
 
-    public void Apply(NotePreferences preferences) => ApplyAppearance(preferences);
+    public void Apply(NotePreferences preferences)
+    {
+        ApplyAppearance(preferences);
+        RefreshTypography(preferences.Theme);
+    }
 
-    public void SetTitle(string text)
+    internal void PreviewLineGap(NoteTheme theme, int? gap)
+    {
+        if (previewGap == gap) return;
+        previewGap = gap;
+        RefreshTypography(theme);
+    }
+
+    protected override void RefreshTypography(NoteTheme theme) => editor.ApplyTypography(theme, TypeSizes, previewGap);
+
+    private void SetTitle(string text)
     {
         caption.Text = text;
         RefreshCaptionTip();
@@ -181,7 +180,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
 
     private void RefreshCaptionTip()
     {
-        var tip = Ui.Text(caption.Text + "\n双击修改标题");
+        var tip = Ui.Text(caption.Text + "\n双击修改标题，可输入 2026.12.11-标题");
         tip.MaxWidth = 280;
         tip.TextWrapping = TextWrapping.Wrap;
         caption.ToolTip = tip;
@@ -191,7 +190,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
     {
         caption.AutomationName("便签标题");
         RefreshCaptionTip();
-        SetupEditMenu(caption);
+        AddThemeItems(SetupEditMenu(caption), separate: true);
         caption.PreviewMouseLeftButtonDown += (_, args) =>
         {
             if (args.ClickCount == 2 && !IsTitleEditing)
@@ -309,7 +308,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
             FocusEditor();
     }
 
-    public void FocusEditor() => editor.Focus();
+    public void FocusEditor() => editor.TextArea.Focus();
 
     public override void ShowNotice(string? message)
     {
@@ -324,27 +323,10 @@ internal sealed partial class TextNoteView : DesktopNoteView
             ShowNotice(null);
     }
 
-    private void RefreshHint(bool isEmpty)
+    private void RefreshHint()
     {
-        empty = isEmpty;
-        hint.Visibility = empty && !editor.IsKeyboardFocusWithin ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private Button FormatButton(string label, string icon, RoutedCommand command)
-    {
-        var button = Ui.Button(label, () => Dispatcher.BeginInvoke(new Action(FocusEditor)), icon);
-        button.Command = command;
-        button.CommandTarget = editor;
-        return button;
-    }
-
-    private void RefreshFormats()
-    {
-        var selection = editor.Selection;
-        SetFormat(bold, Equals(selection.GetPropertyValue(TextElement.FontWeightProperty), FontWeights.Bold));
-        SetFormat(italic, Equals(selection.GetPropertyValue(TextElement.FontStyleProperty), FontStyles.Italic));
-        SetFormat(underline, selection.GetPropertyValue(Inline.TextDecorationsProperty) is TextDecorationCollection decorations
-            && decorations.Any(decoration => decoration.Location == TextDecorationLocation.Underline));
+        hint.Visibility = editor.TextLength == 0 && !editor.IsKeyboardFocusWithin
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private static void SetFormat(Button button, bool active)
@@ -355,7 +337,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
             button.Background = Brushes.Transparent;
     }
 
-    private static ContextMenu SetupEditMenu(TextBoxBase target)
+    internal static ContextMenu SetupEditMenu(Control target)
     {
         var menu = new ContextMenu { Style = (Style)Application.Current.FindResource("SoftMenu") };
         void Add(string label, RoutedCommand command, string? icon = null)
@@ -371,7 +353,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
             item.AutomationName(label);
             menu.Items.Add(item);
         }
-        if (!target.IsReadOnly)
+        if (target is not TextBoxBase { IsReadOnly: true })
         {
             Add("撤销", ApplicationCommands.Undo);
             Add("重做", ApplicationCommands.Redo);
@@ -379,13 +361,13 @@ internal sealed partial class TextNoteView : DesktopNoteView
             Add("剪切", ApplicationCommands.Cut);
         }
         Add("复制", ApplicationCommands.Copy, "copy");
-        if (!target.IsReadOnly)
+        if (target is not TextBoxBase { IsReadOnly: true })
             Add("粘贴", ApplicationCommands.Paste);
         Add("全选", ApplicationCommands.SelectAll);
         target.ContextMenu = menu;
         target.ContextMenuOpening += (_, args) =>
         {
-            if (menu.IsOpen)
+            if (args.Handled || menu.IsOpen)
                 return;
             args.Handled = true;
             menu.PlacementTarget = target;
@@ -393,27 +375,5 @@ internal sealed partial class TextNoteView : DesktopNoteView
             menu.IsOpen = true;
         };
         return menu;
-    }
-
-    private void ClearSourceAppearance()
-    {
-        foreach (var paragraph in editor.Document.Blocks.OfType<Paragraph>())
-        {
-            paragraph.ClearValue(Block.MarginProperty);
-            ClearAppearance(paragraph);
-            foreach (var inline in paragraph.Inlines)
-                ClearAppearance(inline);
-        }
-
-        static void ClearAppearance(TextElement element)
-        {
-            element.ClearValue(TextElement.FontFamilyProperty);
-            element.ClearValue(TextElement.FontSizeProperty);
-            element.ClearValue(TextElement.ForegroundProperty);
-            element.ClearValue(TextElement.BackgroundProperty);
-            if (element is Span span)
-                foreach (Inline child in span.Inlines)
-                    ClearAppearance(child);
-        }
     }
 }

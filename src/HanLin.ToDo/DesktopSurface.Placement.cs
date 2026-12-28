@@ -29,7 +29,7 @@ internal sealed partial class DesktopSurface
         public bool FitsWorkingArea()
         {
             var rect = Rectangle.FromLTRB(Bounds.Left, Bounds.Top, Bounds.Right, Bounds.Bottom);
-            return Forms.Screen.FromRectangle(rect).WorkingArea.Contains(rect);
+            return FrameArea(Forms.Screen.FromRectangle(rect).WorkingArea, Dpi / 96.0).Contains(rect);
         }
     }
 

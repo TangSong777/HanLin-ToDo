@@ -6,13 +6,19 @@ using System.Text.Json;
 
 namespace HanLin.ToDo;
 
+internal sealed record TextNoteInfo(string Title, DateOnly Date, string? Archive);
+
 internal sealed record TextNoteState
 {
     public const string DefaultTitle = "文本便签";
 
     public string Title { get; init; } = DefaultTitle;
+    public DateOnly? Date { get; init; }
+    public string? Archive { get; init; }
     public byte[]? Rtf { get; init; }
     public TextNotePart[][]? Content { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public BlockKey[]? BlockKeys { get; init; }
     public int? Left { get; init; }
     public int? Top { get; init; }
     public int Width { get; init; } = 284;
@@ -85,7 +91,14 @@ internal sealed class TextNoteStore(string directory)
     {
         var note = JsonSerializer.Deserialize<TextNoteState>(File.ReadAllText(FilePath(id)))
             ?? throw new JsonException("便签文件缺少内容。");
-        return note with { Title = TextNoteState.NormalizeTitle(note.Title) };
+        if (note.Content?.Any(row => row is null || row.Any(part => part?.Text is null)) == true)
+            throw new JsonException("便签正文结构无效。");
+        return note with
+        {
+            Title = TextNoteState.NormalizeTitle(note.Title),
+            Date = note.Date ?? DateOnly.FromDateTime(File.GetLastWriteTime(FilePath(id))),
+            Archive = string.IsNullOrWhiteSpace(note.Archive) ? null : note.Archive.Trim()
+        };
     }
 
     public void Save(Guid id, TextNoteState note)

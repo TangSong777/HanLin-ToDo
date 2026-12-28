@@ -49,6 +49,7 @@ internal sealed partial class DesktopSurface
 
     private static Native.Rect ReserveLayerSpace(Native.Rect content, Rectangle workArea, double scale)
     {
+        workArea = FrameArea(workArea, scale);
         int reserve = (int)Math.Round(ResizeReserve * scale);
         return new Native.Rect(Math.Max(workArea.Left, content.Left - reserve), Math.Max(workArea.Top, content.Top - reserve),
             Math.Min(workArea.Right, content.Right + reserve), Math.Min(workArea.Bottom, content.Bottom + reserve));

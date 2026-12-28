@@ -351,9 +351,11 @@ internal sealed partial class DesktopSurface : IDisposable
             if (pixels.Height > 0 && ToCardUnits(pixels.Height, scale) == theme.Height)
                 height = pixels.Height;
         }
+        var workArea = area;
+        area = FrameArea(workArea, scale);
         width = Math.Min(width, area.Width);
         height = Math.Min(height, area.Height);
-        var point = target ?? new Point(area.Right - width - 18, area.Top + 20);
+        var point = target ?? new Point(workArea.Right - width - 18, workArea.Top + 20);
         int x = Math.Clamp(point.X, area.Left, Math.Max(area.Left, area.Right - width));
         int y = Math.Clamp(point.Y, area.Top, Math.Max(area.Top, area.Bottom - height));
         return new Native.Rect(x, y, x + width, y + height);
@@ -448,6 +450,7 @@ internal sealed partial class DesktopSurface : IDisposable
         bool shiftHeld = Native.DockModifierDown();
         if (shiftHeld && edges == ResizeEdge.None)
         {
+            if (view.IsEditingText(args.OriginalSource)) return;
             args.Handled = BeginDockSelection(screenPoint);
             return;
         }
@@ -559,6 +562,7 @@ internal sealed partial class DesktopSurface : IDisposable
             {
                 moveScreen = next;
                 moveWorkArea = next.WorkingArea;
+                ResetSnapGuides();
                 PositionWindow(target, next);
                 if (!TryGetDisplayedBounds(out var placed))
                     return;
@@ -569,10 +573,11 @@ internal sealed partial class DesktopSurface : IDisposable
         // A move on the same display only changes the top-left of the existing WPF surface.
         int width = moveBounds.Width;
         int height = moveBounds.Height;
-        int x = Math.Clamp(target.X, moveWorkArea.Left, Math.Max(moveWorkArea.Left, moveWorkArea.Right - width));
-        int y = Math.Clamp(target.Y, moveWorkArea.Top, Math.Max(moveWorkArea.Top, moveWorkArea.Bottom - height));
-        var nextBounds = SnapBounds(host.Handle, new Native.Rect(x, y, x + width, y + height), moveWorkArea,
-            WindowScale(host.Handle));
+        double scale = WindowScale(host.Handle);
+        var area = FrameArea(moveWorkArea, scale);
+        int x = Math.Clamp(target.X, area.Left, Math.Max(area.Left, area.Right - width));
+        int y = Math.Clamp(target.Y, area.Top, Math.Max(area.Top, area.Bottom - height));
+        var nextBounds = SnapBounds(host.Handle, new Native.Rect(x, y, x + width, y + height), area, scale);
         if (!EqualBounds(nextBounds, moveBounds) && Native.GetWindowRect(host.Handle, out var frame) &&
             PlaceDisplayedWindow(host.Handle, frame, nextBounds))
             moveBounds = nextBounds;
@@ -586,8 +591,8 @@ internal sealed partial class DesktopSurface : IDisposable
 
         var target = originalBounds;
         var center = new Point(target.Left + target.Width / 2, target.Top + target.Height / 2);
-        var area = Forms.Screen.FromPoint(center).WorkingArea;
         double scale = WindowScale(source.Handle);
+        var area = FrameArea(Forms.Screen.FromPoint(center).WorkingArea, scale);
         int minWidth = Math.Min(target.Width, ToPixels(preferences.Theme.MinimumWidth, scale));
         int minHeight = Math.Min(target.Height, ToPixels(preferences.Theme.MinimumHeight, scale));
         int maxSize = ToPixels(NoteTheme.MaximumDimension, scale);
@@ -621,15 +626,11 @@ internal sealed partial class DesktopSurface : IDisposable
             if (card.Width > 0 && card.Height > 0)
                 snapTargets.Add(new DesktopSnap.Target(handle, card));
         }
-        if (snapTargets.Count == 0)
-        {
-            ResetSnapGuides();
-            return target;
-        }
 
         int shadow = ShadowPixels(scale);
         var visibleCard = CardBounds(target, shadow);
         var cardArea = Rectangle.Inflate(area, -shadow, -shadow);
+        snapTargets.Add(new DesktopSnap.Target(IntPtr.Zero, cardArea));
         int threshold = DesktopSnap.SnapDistance(scale);
         var horizontal = DesktopSnap.Find(visibleCard, cardArea, resizeEdges, horizontal: true,
             minWidth - 2 * shadow, maxSize - 2 * shadow, threshold, horizontalGuide, snapTargets);
@@ -690,6 +691,8 @@ internal sealed partial class DesktopSurface : IDisposable
                     continue;
                 var (local, remote) = DesktopSnap.AlignedEdges(card, edges, target.Card);
                 Mark(handle, local);
+                if (target.Handle == IntPtr.Zero)
+                    continue;
                 Mark(target.Handle, remote);
                 if (sizeSnapDistance > 0 && DesktopSnap.IsWithinSizeRange(card, target.Card, sizeSnapDistance))
                 {
@@ -748,7 +751,8 @@ internal sealed partial class DesktopSurface : IDisposable
                 return;
             if (movingDock is null)
                 Mark(registeredHandle, match.MovingEdges);
-            Mark(match.Target, match.ReferenceEdges);
+            if (match.Target != IntPtr.Zero)
+                Mark(match.Target, match.ReferenceEdges);
             MarkSize(registeredHandle, match.MovingEdges, match.Size);
         }
 
@@ -820,6 +824,13 @@ internal sealed partial class DesktopSurface : IDisposable
         view.ShowDockSelection(ResizeEdge.None);
         view.SetDockAppearance(null);
         QueueDockRefresh();
+    }
+
+    // Only the visible card must fit inside the monitor work area.
+    internal static Rectangle FrameArea(Rectangle workArea, double scale)
+    {
+        int shadow = ShadowPixels(scale);
+        return Rectangle.Inflate(workArea, shadow, shadow);
     }
 
     internal static int ShadowPixels(double scale) => (int)Math.Round(DesktopNoteView.ShadowMargin * scale);
