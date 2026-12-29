@@ -45,6 +45,9 @@ internal static class TextNoteContentCodec
 
     private static TextNotePart[] CaptureLine(string line, TextNoteAttachmentCatalog attachments)
     {
+        if (line.Length == 0) return [];
+        if (!line.Contains('\uE000')) return [new TextNotePart(line)];
+
         var parts = new List<TextNotePart>();
         int start = 0;
         foreach (Match match in TextNoteAttachmentCatalog.Token.Matches(line))

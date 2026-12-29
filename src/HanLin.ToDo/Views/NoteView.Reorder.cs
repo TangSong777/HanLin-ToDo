@@ -15,7 +15,15 @@ namespace HanLin.ToDo;
 
 internal sealed partial class NoteView
 {
-    private sealed record TaskRow(Border Face, Thumb? Handle, Border Feedback, CheckBox Check);
+    private sealed class TaskRow(TodoItem item)
+    {
+        // Offsets move when another Markdown line is inserted or removed.
+        public TodoItem Item { get; set; } = item;
+        public Border Face { get; } = new();
+        public Border Feedback { get; } = new() { CornerRadius = new CornerRadius(5), Opacity = 0, IsHitTestVisible = false };
+        public CheckBox Check { get; } = new();
+        public Thumb? Handle { get; set; }
+    }
     private readonly record struct RowMove(int From, int To, double[]? PreviousTops);
     private sealed record RowDrag(Thumb Handle, Border[] Group, int OriginalIndex, Point Origin,
         Vector GrabOffset, Panel? DropArea)

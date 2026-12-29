@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -20,10 +21,38 @@ namespace HanLin.ToDo;
 
 internal static class NoteTableView
 {
-    // Each AvalonEdit line hosts a separate grid. Share the measurements across all rows
-    // of this parse, including rows outside the viewport.
-    private static readonly ConditionalWeakTable<Table, double[]> NaturalWidths = new();
-    internal static void Invalidate(Table table) => NaturalWidths.Remove(table);
+    // Markdig creates a new table on every edit. Keep plain text measurements
+    // across parses, but never retain a document, rich inline or WPF visual here.
+    private sealed class Measurements
+    {
+        private readonly Dictionary<(FontWeight Weight, string Text), double> literals = new();
+        private readonly ConditionalWeakTable<Table, double[]> tables = new();
+        private (FontFamily Family, double Size, DpiScale Dpi, TextFormattingMode Mode) format;
+
+        internal void InvalidateReferences() => tables.Clear();
+
+        internal double[] Widths(Table table, int columns, TextNoteEditor editor)
+        {
+            var current = (editor.FontFamily, editor.Typography.Secondary,
+                VisualTreeHelper.GetDpi(editor), TextOptions.GetTextFormattingMode(editor));
+            if (!format.Equals(current))
+            {
+                format = current;
+                tables.Clear();
+                literals.Clear();
+            }
+            if (tables.TryGetValue(table, out var widths)) return widths;
+            widths = Measure(table, columns, editor, literals);
+            tables.Add(table, widths);
+            return widths;
+        }
+    }
+
+    private static readonly ConditionalWeakTable<TextNoteEditor, Measurements> Cache = new();
+    internal static void InvalidateReferences(TextNoteEditor editor)
+    {
+        if (Cache.TryGetValue(editor, out var measurements)) measurements.InvalidateReferences();
+    }
     internal const int HorizontalPadding = 5;
     private sealed class TableWidth : IValueConverter
     {
@@ -34,7 +63,8 @@ internal static class NoteTableView
     }
     private static readonly TableWidth AvailableWidth = new();
 
-    private static double[] Measure(Table table, int columns, TextNoteEditor editor)
+    private static double[] Measure(Table table, int columns, TextNoteEditor editor,
+        Dictionary<(FontWeight Weight, string Text), double> literals)
     {
         var widths = Enumerable.Repeat(46d, columns).ToArray();
         var dpi = VisualTreeHelper.GetDpi(editor);
@@ -46,11 +76,21 @@ internal static class NoteTableView
             label.FontWeight = Weight(row, editor);
             for (int i = 0; i < row.Count; i++)
             {
-                label.Inlines.Clear();
-                Fill(label.Inlines, row, i, editor);
-                label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                if (row[i] is not TableCell cell || cell.Count == 0) continue;
+                string? text = cell.Count == 1 && cell[0] is ParagraphBlock
+                    { Inline.FirstChild: LiteralInline { NextSibling: null } literal } && literal.Content.Length <= 256
+                    ? literal.Content.ToString() : null;
+                if (text == null || !literals.TryGetValue((label.FontWeight, text), out double width))
+                {
+                    label.Inlines.Clear();
+                    Fill(label.Inlines, row, i, editor);
+                    label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                    width = label.DesiredSize.Width;
+                    if (text != null && literals.Count < 4096)
+                        literals[(label.FontWeight, text)] = width;
+                }
                 var padding = HorizontalPadding * 2 + (i == 0 ? 2 : 1);
-                widths[i] = Math.Max(widths[i], Math.Ceiling(label.DesiredSize.Width + padding + 6));
+                widths[i] = Math.Max(widths[i], Math.Ceiling(width + padding + 6));
             }
         }
         return widths;
@@ -66,8 +106,33 @@ internal static class NoteTableView
             if (paragraph.Inline != null) Append(target, paragraph.Inline, editor);
     }
 
+    internal static void UpdateWidths(TextNoteEditor editor, NoteMarkup.Row data, int editedLine)
+    {
+        // A wider or shorter edit changes the whole column, including the header.
+        // Keep the other rows' RichTextBoxes, selection and IME state intact.
+        var view = editor.TextArea.TextView;
+        double[]? widths = null;
+        double total = 0;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(view); i++)
+        {
+            if (VisualTreeHelper.GetChild(view, i) is not Grid { Tag: DocumentLine line } grid || line.IsDeleted ||
+                !editor.LayoutModel.Tables.TryGetValue(line.LineNumber, out var row) || row.Table != data.Table) continue;
+            if (widths == null)
+            {
+                widths = Cache.GetOrCreateValue(editor).Widths(data.Table, data.Columns, editor);
+                total = widths.Sum();
+            }
+            if (line.LineNumber != editedLine && grid.MaxWidth != total)
+                editor.ResizingRows[line] = grid;
+            grid.MaxWidth = total;
+            if (grid.ColumnDefinitions.Count == widths.Length)
+                for (int j = 0; j < widths.Length; j++) grid.ColumnDefinitions[j].MaxWidth = widths[j];
+        }
+    }
+
     internal static FrameworkElement Create(NoteMarkup.Row data, TextNoteEditor editor, DocumentLine line)
     {
+        if (editor.ResizingRows.Remove(line, out var resizing)) return resizing;
         var grid = editor.EditingRow(line, data) ?? new Grid { ClipToBounds = true };
         var (table, row, columns) = data;
         grid.Tag = line;
@@ -77,7 +142,7 @@ internal static class NoteTableView
         });
         bool last = line.LineNumber == editor.Document.GetLineByOffset(table.Span.Start).LineNumber + table.Count;
         grid.Margin = new Thickness(0, 0, 0, last ? TableHandles.Thickness : 0);
-        var widths = NaturalWidths.GetValue(table, key => Measure(key, columns, editor));
+        var widths = Cache.GetOrCreateValue(editor).Widths(table, columns, editor);
         grid.MaxWidth = widths.Sum();
         if (row == null)
         {

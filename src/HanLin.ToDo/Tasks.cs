@@ -189,6 +189,8 @@ internal sealed partial class TaskFile(string path)
             return null;
         }
 
+        // A content check must bypass both stamp caches, including the completed file.
+        if (checkContents) InvalidateArchiveCache();
         var next = ReadAndArchive(current);
         if (stamp != GetStamp())
             return null;

@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -207,9 +208,15 @@ internal sealed partial class TextNoteView
         }
     }
 
-    private Image CreateImage(TextNotePart part)
+    // A layout pass can replace the Image element while the same attachment is still visible.
+    // Share only the frozen bitmap. Off-screen thumbnails can be collected independently.
+    private readonly ConditionalWeakTable<byte[], WeakReference<BitmapImage>> thumbnails = new();
+
+    private BitmapImage Thumbnail(byte[] bytes)
     {
-        using var stream = new MemoryStream(part.Image!, writable: false);
+        if (thumbnails.TryGetValue(bytes, out var cached) && cached.TryGetTarget(out var bitmap))
+            return bitmap;
+        using var stream = new MemoryStream(bytes, writable: false);
         var source = new BitmapImage();
         source.BeginInit();
         source.StreamSource = stream;
@@ -217,9 +224,15 @@ internal sealed partial class TextNoteView
         source.DecodePixelWidth = 480;
         source.EndInit();
         source.Freeze();
+        thumbnails.AddOrUpdate(bytes, new(source));
+        return source;
+    }
+
+    private Image CreateImage(TextNotePart part)
+    {
         var image = new Image
         {
-            Source = source, Tag = part, MaxWidth = 220, MaxHeight = 150,
+            Source = Thumbnail(part.Image!), Tag = part, MaxWidth = 220, MaxHeight = 150,
             Stretch = Stretch.Uniform, Cursor = Cursors.Hand, ToolTip = part.Text
         };
         image.AutomationName(part.Text);

@@ -46,12 +46,9 @@ internal sealed partial class TextNoteEditor : TextEditor
 
     internal void ApplyTypography(NoteTheme theme, NoteTypography typography, int? previewGap = null)
     {
+        ResizingRows.Clear();
         int gap = previewGap ?? theme.LineGap;
-        if (bodyFont != theme.Font || Typography != typography)
-        {
-            activeRow = null;
-            markup = null;
-        }
+        if (bodyFont != theme.Font || Typography != typography) activeRow = null;
         if (bodyFont != theme.Font || Typography.Size != typography.Size || lineGap != gap)
         {
             bodyFont = theme.Font;
@@ -77,6 +74,7 @@ internal sealed partial class TextNoteEditor : TextEditor
         set
         {
             blockSelection = null;
+            ResizingRows.Clear();
             activeRow = null;
             field = value;
         }
@@ -137,18 +135,76 @@ internal sealed partial class TextNoteEditor : TextEditor
                 TextNoteView.AddLinkEditItem(TextArea.ContextMenu, label, edit);
         };
         SetupSelection();
-        Document.Changed += (_, _) =>
+        SetupLayoutUpdates();
+    }
+
+    private void SetupLayoutUpdates()
+    {
+        TextArea.TextView.VisualLinesChanged += (_, _) => ResizingRows.Clear();
+        NoteMarkup? previous = null;
+        int first = 0, last = 0, changed = 0, shift = 0, lineCount = 0;
+        Document.UpdateStarted += (_, _) =>
+        {
+            var view = TextArea.TextView;
+            if (SourceMode || markup == null || !view.VisualLinesValid || view.VisualLines.Count == 0) return;
+            previous = markup;
+            lineCount = Document.LineCount;
+            first = view.VisualLines[0].FirstDocumentLine.LineNumber;
+            last = view.VisualLines[^1].LastDocumentLine.LineNumber;
+            changed = 0;
+        };
+        Document.Changed += (_, change) =>
         {
             ResetPress();
+            ResizingRows.Clear();
             markup = null;
-
             if (!writingCell) activeRow = null;
+            if (previous == null) return;
+            if (changed != 0 || lineCount != Document.LineCount || change.RemovalLength + change.InsertionLength > 4096 ||
+                change.RemovedText.Text.AsSpan().ContainsAny('\r', '\n') ||
+                change.InsertedText.Text.AsSpan().ContainsAny('\r', '\n'))
+            {
+                previous = null;
+                return;
+            }
+            changed = Document.GetLineByOffset(change.Offset).LineNumber;
+            shift = change.InsertionLength - change.RemovalLength;
         };
         Document.UpdateFinished += (_, _) =>
         {
-            // Recompute cross-line formatting once after a complete edit transaction.
-            if (!writingCell && !SourceMode) TextArea.TextView.Redraw();
+            var before = previous;
+            previous = null;
+            if (SourceMode) return;
+            if (before != null && changed > 0)
+                RefreshFormatting(before, first, last, changed, shift);
+            else TextArea.TextView.Redraw();
         };
+    }
+
+    private void RefreshFormatting(NoteMarkup before, int first, int last, int changed, int shift)
+    {
+        // AvalonEdit invalidates the edited line. The full parse still decides whether
+        // distant lines changed (e.g. a closing fence, emphasis, or reference definition).
+        var current = Markup;
+        if (before.IsPlainText && current.IsPlainText) return;
+        var view = TextArea.TextView;
+        var oldRow = before.Tables.GetValueOrDefault(changed);
+        var newRow = current.Tables.GetValueOrDefault(changed);
+        NoteMarkup.Row? editedTable = null;
+        if (oldRow?.Data != null && newRow?.Data != null &&
+            oldRow.Table.Span.Start == newRow.Table.Span.Start &&
+            oldRow.Table.Count == newRow.Table.Count && oldRow.Columns == newRow.Columns)
+        {
+            editedTable = newRow;
+            NoteTableView.UpdateWidths(this, newRow, changed);
+        }
+        for (int n = first; n <= last; n++)
+        {
+            if (n == changed) continue;
+            if (editedTable != null && current.Tables.TryGetValue(n, out var row) && row.Table == editedTable.Table) continue;
+            if (!current.SameFormatting(before, n, changed, shift))
+                view.Redraw(Document.GetLineByNumber(n));
+        }
     }
 
     private NoteMarkup.Mark? LinkAt(Point point)
@@ -355,8 +411,11 @@ internal sealed partial class TextNoteEditor : TextEditor
                 return;
             }
             string value = context.Document.GetText(line);
-            foreach (Match match in TextNoteAttachmentCatalog.Token.Matches(value))
-                if (owner.Attachments.TryGet(match.Value, out var part))
+            if (value.Contains('\uE000'))
+            {
+                foreach (Match match in TextNoteAttachmentCatalog.Token.Matches(value))
+                {
+                    if (!owner.Attachments.TryGet(match.Value, out var part)) continue;
                     objects[line.Offset + match.Index] = (match.Length, () => owner.displayAttachment(part,
                         value =>
                         {
@@ -364,6 +423,8 @@ internal sealed partial class TextNoteEditor : TextEditor
                             var token = value == null ? "" : owner.Attachments.Add(part with { Text = value });
                             owner.ReplaceLink(line.Offset + match.Index, match.Value, token);
                         }));
+                }
+            }
             foreach (Match match in EmojiData.MatchOne.Matches(value))
                 objects[line.Offset + match.Index] = (match.Length, () =>
                 {

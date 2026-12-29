@@ -177,12 +177,13 @@ internal sealed class BlockDocument
     private List<NoteBlock> Build()
     {
         var markup = parse();
-        var result = new List<NoteBlock>();
+        string source = document.Text;
+        var result = new List<NoteBlock>(document.LineCount);
         for (int n = 1; n <= document.LineCount; n++)
         {
             int first = n, level = 0;
             var line = document.GetLineByNumber(n);
-            var text = document.GetText(line);
+            var text = source.AsSpan(line.Offset, line.Length);
             BlockKind kind;
             if (markup.Tables.TryGetValue(n, out var row))
             {
@@ -196,20 +197,21 @@ internal sealed class BlockDocument
             }
             else if (markup.IsCodeLine(n)) kind = BlockKind.Code;
             else if (markup.Headings.TryGetValue(n, out level)) kind = BlockKind.Heading;
-            else if (ListPrefix.Match(text) is { Success: true } list)
+            else if (!text.IsEmpty && (char.IsWhiteSpace(text[0]) || char.IsDigit(text[0]) ||
+                text[0] is '-' or '+' or '*') && ListPrefix.Match(text.ToString()) is { Success: true } list)
             {
                 kind = list.Groups["check"].Success ? BlockKind.Task : BlockKind.List;
                 level = list.Groups[1].Length;
             }
-            else if (text.TrimStart().StartsWith('>')) kind = BlockKind.Quote;
+            else if (text.TrimStart() is ['>', ..]) kind = BlockKind.Quote;
             else if (text.Trim() is "---" or "***" or "___") kind = BlockKind.Divider;
-            else if (TextNoteAttachmentCatalog.Token.IsMatch(text)) kind = BlockKind.Attachment;
+            else if (text.Contains('\uE000') && TextNoteAttachmentCatalog.Token.IsMatch(text)) kind = BlockKind.Attachment;
             else kind = BlockKind.Paragraph;
             if (kind is not (BlockKind.Table or BlockKind.Code))
                 while (n < keys.Length && keys[n].Continuation && !markup.Tables.ContainsKey(n+1) &&
                     !markup.Fences.ContainsKey(n+1)) n++;
             result.Add(new NoteBlock(keys[first-1].Id, kind, first, n, level, line.Offset,
-                document.GetLineByNumber(n).EndOffset));
+                n == first ? line.EndOffset : document.GetLineByNumber(n).EndOffset));
         }
         return result;
     }

@@ -313,8 +313,9 @@ internal sealed partial class NoteView
         }
     }
 
-    private void EnableAttachmentDrop(Border row, TodoItem item, Border feedback)
+    private void EnableAttachmentDrop(TaskRow task, Border feedback)
     {
+        var row = task.Face;
         row.AllowDrop = true;
         row.PreviewDragEnter += (_, args) => AttachmentDrag(args, feedback);
         row.PreviewDragOver += (_, args) => AttachmentDrag(args, feedback);
@@ -339,7 +340,7 @@ internal sealed partial class NoteView
             if (CanCopyAttachment(args) && args.Data.GetData(DataFormats.FileDrop) is string[] paths)
             {
                 args.Effects = DragDropEffects.Copy;
-                AddAttachmentPaths(item, paths);
+                AddAttachmentPaths(task.Item, paths);
             }
             args.Handled = true;
         };

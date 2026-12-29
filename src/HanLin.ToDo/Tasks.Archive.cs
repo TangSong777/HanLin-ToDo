@@ -74,11 +74,14 @@ internal sealed partial class TaskFile
         using var fileLock = LockWorkspace();
         RecoverPendingWrite();
         var files = ReadFiles();
-        if (MarkdownTask().Matches(files.Active).Any(match => match.Groups["mark"].ValueSpan[0] != ' ' && ParseItem(match) is not null) ||
-            MarkdownTask().Matches(files.Archived).Any(match => match.Groups["mark"].ValueSpan[0] == ' ' && ParseItem(match) is not null))
-            return SavePartition(files, files.Combined);
         string text = files.Combined;
-        return known?.Text == text ? known : Parse(text);
+        var snapshot = known?.Text == text ? known : Parse(text);
+        // The optional separator in Combined contains no tasks. A task's start
+        // offset tells us which file it came from without matching both files again.
+        foreach (var item in snapshot.Items)
+            if (item.Done != (item.Offset >= files.Active.Length))
+                return SavePartition(files, text);
+        return snapshot;
     }
 
     public void SeedFrom(string source)

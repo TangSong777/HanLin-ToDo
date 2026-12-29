@@ -15,6 +15,7 @@ internal sealed partial class TextNoteView
 {
     private TextNoteInfo? info;
     private bool indexing;
+    private int backlinkCount = -1;
     private readonly Popup chooser = new() { AllowsTransparency = true, StaysOpen = false };
     private readonly StackPanel choices = new();
     private readonly List<(Button Button, Action Apply)> actions = [];
@@ -205,7 +206,11 @@ internal sealed partial class TextNoteView
     {
         if (indexing) return;
         indexing = true;
-        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(IndexDocument));
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            // A transfer or metadata commit may have already indexed this edit synchronously.
+            if (indexing) IndexDocument();
+        }));
     }
 
     private void IndexDocument()
@@ -217,11 +222,19 @@ internal sealed partial class TextNoteView
 
     private void WorkspaceChanged(Guid changed)
     {
-        int count = editor.Workspace.Backlinks(editor.NoteId).Count();
-        references.ToolTip = count == 0 ? "查找原文与反向链接" : $"查看反向链接 · {count} 处";
-        references.SetResourceReference(Control.BackgroundProperty, count > 0 ? "TintBrush" : "NoteFooterBrush");
-        if (editor.LayoutModel.Links.Any(link => NoteTarget.TryParse(link.Url, out var target) &&
-            editor.Workspace.DependsOn(target, changed))) editor.RefreshReferences();
+        int count = editor.Workspace.Backlinks(editor.NoteId).Count;
+        if (count != backlinkCount)
+        {
+            backlinkCount = count;
+            references.ToolTip = count == 0 ? "查找原文与反向链接" : $"查看反向链接 · {count} 处";
+            references.SetResourceReference(Control.BackgroundProperty, count > 0 ? "TintBrush" : "NoteFooterBrush");
+        }
+        foreach (var target in editor.LayoutModel.References)
+        {
+            if (!editor.Workspace.DependsOn(target, changed)) continue;
+            editor.RefreshReferences();
+            break;
+        }
     }
 
     internal bool Locate(Guid block)

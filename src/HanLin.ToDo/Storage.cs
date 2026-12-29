@@ -319,6 +319,9 @@ internal sealed class TaskLocation(string profileDirectory, bool commandLineOver
 
 internal static class AtomicFile
 {
+    public static void WriteJson<T>(string path, T value) =>
+        Write(path, stream => JsonSerializer.Serialize(stream, value), overwrite: true, beforeReplace: null);
+
     public static void Write(string path, string text, Action? beforeReplace = null) =>
         Write(path, stream => stream.Write(Encoding.UTF8.GetBytes(text)), overwrite: true,
             beforeReplace: beforeReplace is null ? null : _ => beforeReplace());

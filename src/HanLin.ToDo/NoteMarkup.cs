@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Linq;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
@@ -14,6 +15,7 @@ namespace HanLin.ToDo;
 internal sealed class NoteMarkup
 {
     private static readonly MarkdownPipeline Pipeline = CreatePipeline();
+    private static readonly SearchValues<char> Syntax = SearchValues.Create("#*_-+`~=^<>[]|\t");
 
     private static MarkdownPipeline CreatePipeline()
     {
@@ -53,11 +55,17 @@ internal sealed class NoteMarkup
 
     internal Dictionary<int, int> Fences { get; } = new();
     internal List<LinkInline> Links { get; } = [];
+    internal List<NoteTarget> References { get; } = [];
+    private bool hasReferenceLinks;
     internal Dictionary<int, int> Headings { get; } = new();
+    internal bool IsPlainText { get; }
 
     internal NoteMarkup(TextDocument document)
     {
         var source = document.Text;
+        // CommonMark can also start indented code with four spaces.
+        IsPlainText = !source.AsSpan().ContainsAny(Syntax) && !source.Contains("    ", StringComparison.Ordinal);
+        if (IsPlainText) return;
         var markdown = Markdown.Parse(source, Pipeline);
         void Add(int start, int end, string style, string? symbol = null, LinkInline? link = null)
         {
@@ -76,7 +84,7 @@ internal sealed class NoteMarkup
             switch (item)
             {
                 case Table table when table.Parent is MarkdownDocument:
-                    if (!TextNoteAttachmentCatalog.Token.IsMatch(source[start..end]))
+                    if (!TextNoteAttachmentCatalog.Token.IsMatch(source.AsSpan(start, end - start)))
                     {
                         var rows = table.OfType<TableRow>().ToArray();
                         int firstLine = document.GetLineByOffset(start).LineNumber;
@@ -133,7 +141,12 @@ internal sealed class NoteMarkup
                     }
                     break;
                 case LinkInline link when link.FirstChild != null && link.LastChild != null:
-                    if (!link.IsImage) Links.Add(link);
+                    if (link.Reference != null) hasReferenceLinks = true;
+                    if (!link.IsImage)
+                    {
+                        Links.Add(link);
+                        if (NoteTarget.TryParse(link.Url, out var target)) References.Add(target);
+                    }
                     wrappers.Add((start, link.FirstChild.Span.Start, link.LastChild.Span.End + 1, end));
                     Add(start, end, "link", link.Url, link);
                     foreach (var literal in link.Descendants<LiteralInline>())
@@ -177,6 +190,34 @@ internal sealed class NoteMarkup
     }
 
     internal bool IsCodeLine(int number) => codeLines.Contains(number);
+
+    // Compare the parsed result on untouched rows. Inline link actions capture a
+    // document version and checkboxes capture an offset, so refresh those bindings.
+    internal bool SameFormatting(NoteMarkup previous, int line, int changed, int delta)
+    {
+        int shift = line > changed ? delta : 0;
+        // Outside the edited line a complete, unchanged table can keep its grids.
+        // Reference-style links may depend on a definition elsewhere in the note.
+        if (Tables.TryGetValue(line, out var row))
+            return !Tables.ContainsKey(changed) && !previous.Tables.ContainsKey(changed) &&
+                !hasReferenceLinks && !previous.hasReferenceLinks &&
+                previous.Tables.TryGetValue(line, out var old) && old.Columns == row.Columns &&
+                old.Table.Span.Start + shift == row.Table.Span.Start &&
+                old.Table.Span.End + shift == row.Table.Span.End;
+        if (previous.Tables.ContainsKey(line)) return false;
+        var before = previous.marks.GetValueOrDefault(line);
+        var after = marks.GetValueOrDefault(line);
+        if (before == null || after == null) return before == after;
+        if (before.Count != after.Count) return false;
+        for (int i = 0; i < after.Count; i++)
+        {
+            var a = before[i];
+            var b = after[i];
+            if (a.Start + shift != b.Start || a.End + shift != b.End || a.Style != b.Style ||
+                a.Symbol != b.Symbol || b.Link != null || (shift != 0 && b.Symbol is "☐" or "☑")) return false;
+        }
+        return true;
+    }
 
     internal readonly record struct EditRange(int Start, int End, string Close = "", string Open = "",
         string CopyPrefix = "", string CopySuffix = "");

@@ -16,7 +16,7 @@ namespace HanLin.ToDo;
 
 internal sealed partial class NoteView
 {
-    private readonly DispatcherTimer searchDelay = new() { Interval = TimeSpan.FromMilliseconds(180) };
+    private bool searchQueued;
     private TextBox quickInput = null!;
     private DatePicker quickDate = null!;
     private System.Windows.Controls.Calendar? quickKeyboardCalendar;
@@ -117,17 +117,16 @@ internal sealed partial class NoteView
 
         searchInput = Ui.Input("搜索待办");
         searchInput.MaxLength = 300;
-        // 输入时先等 180ms，避免每个字符都重建整张列表。
-        searchDelay.Tick += (_, _) =>
-        {
-            searchDelay.Stop();
-            Render();
-        };
         searchInput.TextChanged += (_, _) =>
         {
             searchCompletedExpanded = null;
-            searchDelay.Stop();
-            searchDelay.Start();
+            if (searchQueued) return;
+            searchQueued = true;
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                searchQueued = false;
+                Render(reuseRows: true);
+            }));
         };
         searchRow = new DockPanel { Margin = new Thickness(0, 5, 0, 0), Visibility = Visibility.Collapsed };
         var closeSearch = Ui.Button("关闭搜索", CloseSearch, "close");
@@ -325,7 +324,6 @@ internal sealed partial class NoteView
 
     private void CloseSearch()
     {
-        searchDelay.Stop();
         searchRow.Visibility = Visibility.Collapsed;
         searchInput.Clear();
         quickInput.Focus();

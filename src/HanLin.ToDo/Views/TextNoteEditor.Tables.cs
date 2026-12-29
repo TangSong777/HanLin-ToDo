@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Documents;
@@ -17,6 +18,9 @@ internal sealed partial class TextNoteEditor
     // Reuse the inline visual during AvalonEdit reflow. Replacing a focused
     // RichTextBox would discard its selection, mouse capture and IME composition.
     private Grid? activeRow;
+    // A width change makes AvalonEdit regenerate otherwise untouched visual lines.
+    // Reuse just those visible grids for this layout pass.
+    internal Dictionary<DocumentLine, Grid> ResizingRows { get; } = new();
     internal event Action? InsertCellReference;
     private bool writingCell;
 
@@ -26,11 +30,11 @@ internal sealed partial class TextNoteEditor
 
     internal void RefreshReferences()
     {
+        ResizingRows.Clear();
         if (activeRow != null)
             foreach (var border in activeRow.Children.OfType<Border>())
                 if (border.Child is NoteTableCell cell) cell.RefreshReferences();
-        foreach (var table in Markup.Tables.Values)
-            NoteTableView.Invalidate(table.Table);
+        NoteTableView.InvalidateReferences(this);
         TextArea.TextView.Redraw();
     }
 
