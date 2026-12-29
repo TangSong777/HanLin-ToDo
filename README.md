@@ -75,7 +75,7 @@ HanLin-ToDo 是嵌在 Windows 桌面上的 Markdown 待办清单。便签常驻�
 
 ### 截止日期与提醒
 
-选中日期后默认为「全天」，次日开始算逾期。可以选择或输入 24 小时制时间。右键已有待办并选择「编辑任务」，可在便签内修改日期。到期提醒显示在便签内，隐藏便签时会等到再次显示后提示。
+选中日期后默认为「全天」，次日开始算逾期。可以选择或输入 24 小时制时间。右键已有待办并选择「编辑任务」，可在便签内修改日期。截止时间仅供查看。只有在任务详情中单独设置了提醒，便签才会在指定时间显示提示。隐藏便签时会等到再次显示后提示。
 
 ### 任务管理
 
@@ -262,7 +262,7 @@ HanLin-ToDo 是嵌在 Windows 桌面上的 Markdown 待办清单。便签常驻�
 
 ```powershell
 dotnet run --project .\src\HanLin.ToDo
-dotnet build .\src\HanLin.ToDo\HanLin.ToDo.csproj -c Release -warnaserror
+dotnet build .\src\HanLin.ToDo\HanLin.ToDo.csproj -c Release -warnaserror --artifacts-path "$env:TEMP\HanLin-build\ToDo\artifacts"
 ```
 
 ### 打包
@@ -271,7 +271,7 @@ dotnet build .\src\HanLin.ToDo\HanLin.ToDo.csproj -c Release -warnaserror
 .\tools\Publish-Windows.ps1 -BuildOnly
 ```
 
-仅打包时请加 `-BuildOnly`，可用 `-StagingDirectory` 指定独立暂存目录。默认暂存位置是系统临时目录下的 `HanLin-build/ToDo/publish`。若不加 `-BuildOnly`，脚本会尝试停止旧进程并部署到桌面应用目录或 `-OutputDirectory` 指定的目录；`-SkipLaunch` 仅跳过最终启动，不会阻止部署。
+仅打包时请加 `-BuildOnly`，可用 `-StagingDirectory` 指定独立暂存目录。默认暂存位置是系统临时目录下的 `HanLin-build/ToDo/publish`。若不加 `-BuildOnly`，脚本会调用本机更新器正常退出目标并更新桌面程序。独立部署到 `-OutputDirectory` 指定的目录时，目标正在运行会中止；`-SkipLaunch` 仅跳过最终启动，不会阻止部署。
 
 ### 图标
 
@@ -322,7 +322,7 @@ snapshot ──► main ──► tag + Release
 
 `main` 永不直接提交，提交不等于发布。日常提交只进 `snapshot`；发布点是一次 `snapshot → main` 的合并。发布后保留 `snapshot`，继续日常开发。
 
-`main` 的规则集 `Stable releases from snapshot` 要求通过 `snapshot-release-source` 检查并经由 Pull Request 合并，同时禁止直接推送、强制推送和删除 `main`。发布时临时禁用规则集，`--ff-only` 合并推送后立即恢复。
+`main` 的规则集 `Stable releases from snapshot` 要求通过 `snapshot-release-source` 检查并经由 Pull Request 合并，同时禁止直接推送、强制推送和删除 `main`。先创建同仓 snapshot → main PR 并确认检查成功。规则集 27952820 保持启用，临时调整须取得明确授权，保存原规则、最小化调整，快进后立即恢复并逐项核对。
 
 ### 版本规则
 
@@ -353,7 +353,7 @@ snapshot ──► main ──► tag + Release
 # 日常
 git switch snapshot
 git pull --ff-only
-git add -A
+git add -- <本次变更的文件路径>
 git commit -m "..."
 git push origin snapshot
 
@@ -363,10 +363,10 @@ git push origin snapshot
 # 3. 清空 PENDING-CHANGES.md，标题改为「自 <新版本> 起」
 # 4. 提交并推送 snapshot
 # 5. .\tools\Build-Installer.ps1 打包（暂存目录同时产出自包含单文件 EXE），记录资产 SHA256
-# 6. 临时禁用 main 规则集，git switch main && git merge --ff-only snapshot，推送后恢复
+# 6. 同仓 snapshot → main PR 检查通过后，在授权范围内 git merge --ff-only snapshot，核对远端和保护规则
 # 7. git tag -a v<版本> -m "..."，推送 tag
 # 8. gh release create v<版本> --repo TangSong777/HanLin-ToDo --title "..." --notes-file ... --latest
-# 9. 切回 snapshot，核验 release 与 tag
+# 9. 回下载所有资产校验 SHA-256，复核 Latest、标签提交、CI 和分支，切回 snapshot
 ```
 
 > 打包与验证在合并之前完成。`main` 只接受 `--ff-only` 合并，保证发布点与 `snapshot` 的提交完全一致。

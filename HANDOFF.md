@@ -31,7 +31,7 @@ HanLin-ToDo 是嵌在 Windows 桌面上的 Markdown 待办清单，核心诉求�
 | 维度 | 状态 |
 | --- | --- |
 | 代码 | Windows 桌面版使用 WPF 与 .NET 10，便签支持连续录入、筛选、双击标题展开任务详情 |
-| 版本 | 2.1.0，tag v2.1.0 |
+| 版本 | 2.2.0，tag v2.2.0 |
 | 仓库 | 公开：https://github.com/TangSong777/HanLin-ToDo |
 | 默认分支 | main |
 | 分支 | main（稳定发布）、snapshot（日常开发） |
@@ -92,7 +92,7 @@ HanLin-ToDo 是嵌在 Windows 桌面上的 Markdown 待办清单，核心诉求�
 # 日常
 git switch snapshot
 git pull --ff-only
-git add -A
+git add -- <本次变更的文件路径>
 git commit -m "..."
 git push origin snapshot
 
@@ -117,8 +117,8 @@ gh api repos/TangSong777/HanLin-ToDo/rules/branches/main
 2. 按改动类型确定版本号（MAJOR / MINOR / PATCH），更新 `src/HanLin.ToDo/HanLin.ToDo.csproj` 的 `Version`。
 3. 清空 `PENDING-CHANGES.md`，标题改为「自 <新版本> 起」。
 4. 提交并推送 `snapshot`。
-5. 运行 `tools/Publish-Windows.ps1` 打包，记录 EXE 的 SHA256。
-6. 合并到 `main`：`git switch main && git merge --ff-only snapshot`。`main` 的规则集要求 PR，发布前需临时禁用规则集，推送后立即恢复。
+5. 从已提交的干净归档运行 tools/Build-Installer.ps1，在独立暂存目录验收安装包和便携程序。
+6. 同仓 snapshot → main PR 的 snapshot-release-source 通过后，只允许快进到验收提交。保持 27952820 启用，临时调整须明确授权、保存原规则并最小化调整，快进后立即还原和逐项核对。
 7. 打 tag：`git tag -a v<版本> -m "..."`，推送 tag。
 8. `gh release create v<版本> --repo TangSong777/HanLin-ToDo --title "..." --notes-file ... --latest`。
 9. 切回 `snapshot`，核验 release 与 tag。
@@ -126,7 +126,7 @@ gh api repos/TangSong777/HanLin-ToDo/rules/branches/main
 ## 八、开发约定
 
 - `todo.md` 保存在所选工作目录。默认在 EXE 同级 `Data`，附件副本在同目录的 `Attachments`，已有旧版任务会在首次使用时复制到缺少任务文件的目标。`%LOCALAPPDATA%\HanLin-ToDo\settings.json` 保存工作目录选择、位置、锁定和外观等设置。开发验证可用 `--data-dir <目录>` 固定独立的任务和设置目录。
-- 每次交付本地新版时使用 `tools/Publish-Windows.ps1`，固定三步：**先关闭正在运行的便签进程 → 把最新 EXE 替换到 `D:\桌面\HanLin-ToDo` → 再启动新版本**。替换前必须结束进程，否则单文件 EXE 被占用，脚本只能另存为带时间戳的文件，桌面上的仍是旧版。用户确认测试新版前，先核对 `D:\桌面\HanLin-ToDo\HanLin-ToDo.exe` 的时间戳，别让旧包冒充新包。
+- 本地交付先构建并验收。正常退出同路径进程后备份程序、工作目录和资料，校验目标哈希并确认真实进程及自启偏好。独立打包传 -BuildOnly。目标被占用则停止更新，避免结束其他实例。
 - 修改源码后若怀疑增量构建没重编，先 `dotnet clean src/HanLin.ToDo/HanLin.ToDo.csproj -c Release`；清理 `-r win-x64` 配置前要先 `dotnet restore src/HanLin.ToDo/HanLin.ToDo.csproj -r win-x64`，否则 clean 会报 NETSDK1047。
 - `DesktopSurface` 使用独立顶层工具窗口承载便签。桌面窗口句柄用于定位 Z 序，窗口的位置和尺寸使用屏幕坐标，移到不同 DPI 的显示器后按新 DPI 校正。
 - 图标生成器是 `tools/New-TaskbarIcon.py`。应用构建使用已生成的 ICO。字体仅用于本地生成。
@@ -158,7 +158,7 @@ gh api repos/TangSong777/HanLin-ToDo/rules/branches/main
 - [x] 按显示器布局分别记住便签位置和尺寸，切换后自动恢复
 - [x] 按 HanLin-IME 的结构重写 README
 - [x] 让便签不受 Win+D 和「显示桌面」影响，显示状态只由托盘设置决定
-- [ ] 首次 snapshot → main 的 PR 演练，验证规则集与检查确实生效
+- [x] 已通过同仓 snapshot → main 的 PR #6 验证发布来源检查
 - [ ] 视需要补充 LICENSE、CONTRIBUTING
 
 ## 十、文档维护（实时更新）
