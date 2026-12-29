@@ -33,13 +33,7 @@ internal sealed partial class TextNoteView
     private ICSharpCode.AvalonEdit.Document.ITextSourceVersion? queryVersion;
     private bool composing;
     private bool disconnected;
-    private Button grip = null!;
-    private NoteBlock? hovered;
     private NoteBlock? movingBlock;
-    private Point? dragging;
-    private NoteBlock? dragTarget;
-    private readonly Border dropLine = new() { Height = 2, IsHitTestVisible = false, Visibility = Visibility.Collapsed,
-        VerticalAlignment = VerticalAlignment.Top };
     internal Func<bool>? Flush { get; set; }
     internal BlockSnapshot Snapshot() => new(Capture(), editor.Model.Keys);
 
@@ -51,73 +45,13 @@ internal sealed partial class TextNoteView
         return item;
     }
 
-    private void SetupBlocks(Grid body, StackPanel formats)
+    private void SetupBlocks(StackPanel formats)
     {
         editor.Workspace.Changed += WorkspaceChanged;
         editor.Document.Changing += ForgetAbandonedMove;
         editor.InsertCellReference += () => Choose("文档");
         references.Click += (_, _) => ShowReferences();
         formats.Children.Add(references);
-        editor.Margin = new Thickness(19, 5, 6, 4);
-        hint.Margin = new Thickness(19, 8, 0, 0);
-        grip = Ui.Button("选择内容块 · 拖动排序 · 右键更多操作", () => { }, "grip");
-        grip.HorizontalAlignment = HorizontalAlignment.Left;
-        grip.VerticalAlignment = VerticalAlignment.Top;
-        grip.Width = 18;
-        grip.Height = 22;
-        grip.Padding = new Thickness(3);
-        grip.Cursor = Cursors.Hand;
-        grip.Focusable = false;
-        grip.Visibility = Visibility.Collapsed;
-        body.Children.Add(grip);
-        dropLine.SetResourceReference(Border.BackgroundProperty, "AccentBrush");
-        body.Children.Add(dropLine);
-        body.PreviewMouseMove += (_, args) => TrackBlock(args.GetPosition(editor.TextArea.TextView));
-        body.MouseLeave += (_, _) => { if (dragging == null) grip.Visibility = Visibility.Collapsed; };
-        editor.TextArea.TextView.ScrollOffsetChanged += (_, _) =>
-        {
-            if (dragging == null) grip.Visibility = Visibility.Collapsed;
-        };
-        grip.PreviewMouseLeftButtonDown += (_, args) =>
-        {
-            if (hovered == null) return;
-            args.Handled = true;
-            if (grip.CaptureMouse()) dragging = args.GetPosition(editor.TextArea.TextView);
-        };
-        grip.LostMouseCapture += (_, _) =>
-        {
-            dragging = null;
-            dragTarget = null;
-            dropLine.Visibility = Visibility.Collapsed;
-        };
-        grip.PreviewMouseLeftButtonUp += (_, args) =>
-        {
-            var target = dragTarget;
-            var source = hovered;
-            grip.ReleaseMouseCapture();
-            args.Handled = true;
-            if (source == null || !editor.Model.Blocks.Contains(source)) return;
-            if (target != null && target != source && editor.Model.Blocks.Contains(target)) Move(source, target);
-            else
-            {
-                FocusEditor();
-                var anchor = Keyboard.Modifiers == ModifierKeys.Shift
-                    ? editor.Model.AtLine(editor.Document.GetLineByOffset(editor.SelectionStart).LineNumber) : source;
-                editor.SelectBlocks(anchor, source);
-            }
-        };
-        grip.PreviewMouseRightButtonDown += (_, args) =>
-        {
-            args.Handled = true;
-            if (hovered == null || !editor.Model.Blocks.Contains(hovered)) return;
-            var menu = new ContextMenu { Style = (Style)FindResource("SoftMenu"), PlacementTarget = grip,
-                Placement = PlacementMode.MousePoint };
-            var version = editor.Document.Version;
-            foreach (var (name, run) in Commands(hovered))
-                menu.Items.Add(BlockItem(name, () => { if (version == editor.Document.Version) run(); }));
-            menu.IsOpen = true;
-        };
-
         var content = new DockPanel();
         queryTitle.Margin = new Thickness(9, 5, 9, 4);
         DockPanel.SetDock(queryTitle, Dock.Top);
@@ -165,33 +99,6 @@ internal sealed partial class TextNoteView
             if (args.Text.Length > 0 && args.Text[^1] is '[' or '(' or '【' or '（' or '/' or '／')
                 DetectTrigger();
         };
-    }
-
-    private void TrackBlock(Point point)
-    {
-        var view = editor.TextArea.TextView;
-        if (!view.VisualLinesValid || editor.SourceMode || point.Y < 0 || point.Y > view.ActualHeight)
-        {
-            grip.Visibility = Visibility.Collapsed;
-            return;
-        }
-        var line = view.GetDocumentLineByVisualTop(point.Y + view.ScrollOffset.Y);
-        var block = editor.Model.AtLine(line.LineNumber);
-        double top = view.GetVisualTopByDocumentLine(block.First) - view.ScrollOffset.Y + editor.Margin.Top;
-        if (dragging is Point origin)
-        {
-            if (Math.Abs(point.Y - origin.Y) < SystemParameters.MinimumVerticalDragDistance) return;
-            dragTarget = block;
-            if (hovered?.First < block.First)
-                top = (block.Last == editor.Document.LineCount ? view.DocumentHeight :
-                    view.GetVisualTopByDocumentLine(block.Last + 1)) - view.ScrollOffset.Y + editor.Margin.Top;
-            dropLine.Margin = new Thickness(18, Math.Max(0, top), 8, 0);
-            dropLine.Visibility = Visibility.Visible;
-            return;
-        }
-        hovered = block;
-        grip.Margin = new Thickness(0, Math.Max(1, top), 0, 0);
-        grip.Visibility = Visibility.Visible;
     }
 
     internal void Disconnect()
@@ -587,6 +494,18 @@ internal sealed partial class TextNoteView
         }
         if (mode == "命令")
         {
+            // The block handle is intentionally removed from the canvas so the
+            // left resize band remains usable. Keep the block actions in the
+            // command chooser and keyboard shortcuts instead.
+            bool typedCommand = triggerLength == 1 &&
+                editor.Document.GetCharAt(triggerStart) is '/' or '／';
+            if (!typedCommand)
+            {
+                foreach (var (name, run) in Commands(editor.CurrentBlock)
+                    .Where(item => !item.Name.StartsWith("转换为", StringComparison.CurrentCulture)))
+                    if (name.Contains(query, StringComparison.CurrentCultureIgnoreCase))
+                        Add(name, "当前块", run);
+            }
             foreach (var style in Styles.Where(item => item.Name.Contains(query)))
                 Add(style.Name, "", () => ApplyBlockStyle(style.Text));
             if (editor.SelectionLength == 0 && "图像".Contains(query)) Add("图像", "", () => { Insert(""); ChooseImage(); });

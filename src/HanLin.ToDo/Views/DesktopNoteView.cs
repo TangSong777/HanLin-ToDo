@@ -341,16 +341,21 @@ internal abstract class DesktopNoteView : Border
         edges = ResizeEdge.None;
         if (appearance is not { Locked: false })
             return false;
+        // The resize band sits on top of the editor at the card edge. Resolve
+        // that hit before walking the visual tree so an editor cannot consume
+        // the gesture that is clearly intended to resize the window.
+        var edgeAtPoint = ResizeEdgesAt(point);
         bool inTitleBar = false;
         for (var element = origin as DependencyObject; element is not null; element = InputParent(element))
         {
-            if (element is TextNoteEditor or ButtonBase or TextBoxBase or RangeBase or Thumb or ComboBox or DatePicker)
+            if (edgeAtPoint == ResizeEdge.None &&
+                element is TextNoteEditor or ButtonBase or TextBoxBase or RangeBase or Thumb or ComboBox or DatePicker)
                 return false;
             if (element == titleBand)
                 inTitleBar = true;
             if (element == card)
             {
-                edges = ResizeEdgesAt(point);
+                edges = edgeAtPoint;
                 return edges != ResizeEdge.None || inTitleBar;
             }
         }

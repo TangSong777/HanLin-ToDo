@@ -133,7 +133,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
         notice.TextWrapping = TextWrapping.Wrap;
         body.Children.Add(message);
 
-        SetupBlocks(body, formats);
+        SetupBlocks(formats);
         body.Children.Add(new TableHandles(editor, body));
         foreach (Button action in formats.Children) action.Focusable = false;
         SetupMarkdown();
