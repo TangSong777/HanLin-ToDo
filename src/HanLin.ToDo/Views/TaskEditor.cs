@@ -355,7 +355,7 @@ internal sealed class TaskEditor : Border
     }
 }
 
-internal sealed class CaptureWindow : Window
+internal sealed class CaptureWindow : TrayWindow
 {
     private readonly TaskEditor editor;
 

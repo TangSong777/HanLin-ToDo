@@ -78,7 +78,7 @@ internal sealed class TextNote
         };
     }
 
-    public void RefreshDesktop(bool windowsVisible = true) => desktop.SetVisible(windowsVisible && Visible);
+    public void RefreshDesktop(bool windowsVisible) => desktop.SetVisible(windowsVisible && Visible);
 
     public void Show(bool focus = true)
     {
@@ -86,7 +86,7 @@ internal sealed class TextNote
         {
             session.Update(State with { Visible = true });
         }
-        RefreshDesktop();
+        desktop.SetVisible(true);
         if (focus)
         {
             desktop.Activate();
@@ -133,7 +133,8 @@ internal sealed class TextNote
         desktop.EndDrag();
         if (!SaveInfo(State with { Archive = category, Visible = category is null && Visible }))
             return false;
-        RefreshDesktop();
+        if (!Visible)
+            desktop.SetVisible(false);
         return true;
     }
 
@@ -168,7 +169,7 @@ internal sealed class TextNote
         desktop.EndDrag();
         if (view.CommitTitle(focusBody: false) && session.Save(State))
             return true;
-        if (recoverFocus)
+        if (recoverFocus && desktop.VisibilityRequested)
             Show();
         return false;
     }

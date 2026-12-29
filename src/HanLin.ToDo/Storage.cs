@@ -160,6 +160,7 @@ internal sealed record NotePreferences
     public NotePixels? Pixels { get; init; }
     public bool Locked { get; init; }
     public bool Pinned { get; init; }
+    public bool WindowsVisible { get; init; } = true;
     public bool ShowCompleted { get; init; }
     public bool AnimationsEnabled { get; init; } = true;
     // A missing flag in pre-2.2 settings means the existing startup entry is authoritative.

@@ -21,7 +21,6 @@ public partial class App
 
     private void NewTextNote()
     {
-        RestoreWindowsIfHidden();
         var screen = Forms.Screen.FromPoint(Forms.Cursor.Position);
         var area = screen.WorkingArea;
         int offset = 26 * (textNotes.Values.Count(note => note.Visible) % 6);
@@ -46,8 +45,7 @@ public partial class App
         catch (Exception ex) when (IsExpected(ex))
         {
             LogError("TextNote", ex);
-            SetWindowsVisible(true);
-            note.ShowNotice("无法新建文本便签，请检查数据目录是否可写。");
+            ShowTrayNotice("无法新建文本便签，请检查数据目录是否可写。");
         }
     }
 
@@ -218,7 +216,6 @@ public partial class App
         workspace.OpenEditor = id => GetTextNote(id)?.EditorView;
         workspace.Navigate = target =>
         {
-            RestoreWindowsIfHidden();
             if (target.Task) return note.EditLinkedTask(target.Document);
             return GetTextNote(target.Document)?.Navigate(target.Block) == true;
         };
@@ -261,7 +258,7 @@ public partial class App
         UpdateTextNoteList();
         InitializeDisplayPositions(states);
         foreach (Guid id in reopen)
-            GetTextNote(id, states[id])?.RefreshDesktop();
+            GetTextNote(id, states[id])?.RefreshDesktop(preferences.WindowsVisible);
         try
         {
             preferences = StoreDisplayPositions(preferences, displayLayout, CaptureDisplayPositions());
@@ -282,7 +279,6 @@ public partial class App
 
     private void RestoreTextNotes()
     {
-        RestoreWindowsIfHidden();
         TextNote? first = null;
         foreach (Guid id in textNoteOrder)
         {
@@ -293,10 +289,7 @@ public partial class App
         }
         first?.Show();
         if (first is null)
-        {
-            SetWindowsVisible(true);
-            note.ShowNotice("暂无未归档便签。");
-        }
+            ShowTrayNotice("暂无未归档便签。");
     }
 
     private static bool IsTextNoteReadError(Exception ex) =>
@@ -305,7 +298,10 @@ public partial class App
     private bool TryExit()
     {
         if (textNotes.Values.Any(textNote => !textNote.PrepareForExit()))
+        {
+            ShowTrayNotice("部分文本便签无法保存，请检查后再退出。");
             return false;
+        }
         Shutdown();
         return true;
     }

@@ -14,7 +14,7 @@ using Forms = System.Windows.Forms;
 
 namespace HanLin.ToDo;
 
-internal sealed class SettingsWindow : Window
+internal sealed class SettingsWindow : TrayWindow
 {
     private readonly TextBox accent;
     private readonly TextBox surface;
