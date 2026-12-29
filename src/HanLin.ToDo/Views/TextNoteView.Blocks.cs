@@ -25,8 +25,6 @@ internal sealed partial class TextNoteView
     private readonly TextBox queryBox = Ui.Input("搜索便签、内容块和命令");
     private readonly TextBlock queryTitle = Ui.Text("", 12, "MutedBrush");
     private NoteTableCell? queryCell;
-    private int triggerStart;
-    private int triggerLength;
     private NoteMarkup.EditRange queryRange;
     private System.Windows.Documents.TextRange? cellRange;
     private string selectedLabel = "";
@@ -181,9 +179,9 @@ internal sealed partial class TextNoteView
 
     private void MoveBy(NoteBlock block, int delta)
     {
-        var blocks = editor.Model.Blocks;
-        int index = blocks.ToList().IndexOf(block) + delta;
-        if (index >= 0 && index < blocks.Count) Move(block, blocks[index]);
+        int line = delta < 0 ? block.First - 1 : block.Last + 1;
+        if (line >= 1 && line <= editor.Document.LineCount)
+            Move(block, editor.Model.AtLine(line));
     }
 
     private IEnumerable<(string Name, Action Run)> Commands(NoteBlock block)
@@ -208,11 +206,7 @@ internal sealed partial class TextNoteView
         if (block.First > 1) yield return ("上移", () => MoveBy(block, -1));
         if (block.Last < editor.Document.LineCount) yield return ("下移", () => MoveBy(block, 1));
         if (block.First == block.Last && block.Kind is not (BlockKind.Attachment or BlockKind.Code))
-        {
-            foreach (var option in Styles.Take(8))
-                yield return ("转换为" + option.Name, () => ConvertBlock(block, option.Text));
             yield return ("创建关联待办", () => CreateTask(block));
-        }
         yield return ("删除块", () => { editor.Model.Remove(block); FocusEditor(); });
     }
 
@@ -236,15 +230,6 @@ internal sealed partial class TextNoteView
     }
 
     private static readonly Regex BlockPrefix = new(@"^\s*(?:#{1,6}|>|[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?");
-
-    private void ConvertBlock(NoteBlock block, string prefix)
-    {
-        var doc = editor.Document;
-        var before = BlockPrefix.Match(doc.GetText(block.Start, block.Length));
-        doc.Replace(block.Start, before.Length, prefix);
-        editor.Select(block.Start + prefix.Length, 0);
-        FocusEditor();
-    }
 
     private static readonly (string Name, string Text)[] Styles =
     [
@@ -322,12 +307,12 @@ internal sealed partial class TextNoteView
         var before = doc.GetText(line.Offset, editor.CaretOffset - line.Offset);
         if (before.EndsWith("[[") || before.EndsWith("【【")) Choose("文档", 2);
         else if (before.EndsWith("((") || before.EndsWith("（（")) Choose("内容块", 2);
-        else if (before.TrimStart() is "/" or "／") Choose("命令", 1);
+        else if (before.TrimStart() is "/" or "／") Choose("插入块", 1);
     }
 
     private void Choose(string kind, int length = 0)
     {
-        if ((editor.SourceMode || editor.IsReadOnly) && kind != "查找") return;
+        if (disconnected || ((editor.SourceMode || editor.IsReadOnly) && kind != "查找")) return;
         if (chooser.IsOpen) chooser.IsOpen = false;
         mode = kind;
         queryCell = editor.IsKeyboardFocusWithin ? Keyboard.FocusedElement as NoteTableCell : null;
@@ -360,15 +345,11 @@ internal sealed partial class TextNoteView
             }
         }
         queryRange = length > 0 ? new NoteMarkup.EditRange(editor.CaretOffset - length, editor.CaretOffset) : range;
-        triggerStart = queryRange.Start;
-        triggerLength = queryRange.End - queryRange.Start;
         selectedLabel = queryCell?.Selection.Text ?? editor.SelectedText;
         if (queryCell == null && length == 0 && kind is ("文档" or "内容块") &&
             (selectedLabel.Contains('\n') || TextNoteAttachmentCatalog.Token.IsMatch(selectedLabel)))
         {
-            triggerStart = queryRange.End;
-            triggerLength = 0;
-            queryRange = new(triggerStart, triggerStart);
+            queryRange = new(queryRange.End, queryRange.End);
             selectedLabel = "";
         }
         if (length > 0) selectedLabel = "";
@@ -395,26 +376,23 @@ internal sealed partial class TextNoteView
 
     private void SelectChoice(int index)
     {
+        if (selected >= 0) actions[selected].Button.Background = Brushes.Transparent;
         selected = index;
-        for (int i = 0; i < actions.Count; i++)
-        {
-            var button = actions[i].Button;
-            if (i == index) button.SetResourceReference(Control.BackgroundProperty, "TintBrush");
-            else button.Background = Brushes.Transparent;
-        }
-        if (index < actions.Count) actions[index].Button.BringIntoView();
+        var button = actions[index].Button;
+        button.SetResourceReference(Control.BackgroundProperty, "TintBrush");
+        button.BringIntoView();
     }
 
     private void ApplyBlockStyle(string prefix)
     {
         var doc = editor.Document;
-        int first = doc.GetLineByOffset(triggerStart).LineNumber;
-        int last = doc.GetLineByOffset(triggerStart + Math.Max(0, triggerLength - 1)).LineNumber;
-        bool typed = triggerLength == 1 && doc.GetCharAt(triggerStart) is '/' or '／' && editor.SelectionLength == 0;
+        int first = doc.GetLineByOffset(queryRange.Start).LineNumber;
+        int last = doc.GetLineByOffset(Math.Max(queryRange.Start, queryRange.End - 1)).LineNumber;
+        bool typed = mode == "插入块";
         if (Enumerable.Range(first, last - first + 1).Any(n => !editor.CanFormat(doc.GetLineByNumber(n)))) return;
         using (doc.RunUpdate())
         {
-            if (typed) doc.Remove(triggerStart, 1);
+            if (typed) doc.Remove(queryRange.Start, 1);
             if (!prefix.Contains('\n'))
             {
                 for (int n = last; n >= first; n--)
@@ -428,7 +406,7 @@ internal sealed partial class TextNoteView
             else
             {
                 int offset = doc.GetLineByNumber(first).Offset;
-                if (prefix.StartsWith("```") && !typed && triggerLength > 0)
+                if (prefix.StartsWith("```") && !typed && queryRange.End > queryRange.Start)
                 {
                     doc.Insert(doc.GetLineByNumber(last).EndOffset, "\n```");
                     doc.Insert(offset, "```\n");
@@ -451,23 +429,34 @@ internal sealed partial class TextNoteView
     {
         queryTitle.Text = mode switch
         {
-            "命令" => "插入块",
+            "命令" => "块操作",
+            "插入块" => "插入块",
             "查找" => "查找原文",
             "移动" => "移动到其他便签",
             "内容块" => "引用内容块或待办",
             _ => "引用便签"
         };
         var query = queryBox.Text.Trim();
+        selected = -1;
         actions.Clear();
         choices.Children.Clear();
         void Add(string title, string context, Action run, bool keepOpen = false)
         {
-            var button = Ui.Button(title, () =>
+            int index = actions.Count;
+            void Apply()
             {
+                // Ignore clicks queued before the search results changed.
+                if (!chooser.IsOpen || index >= actions.Count || actions[index].Apply != Apply) return;
+                if (editor.Document.Version != queryVersion)
+                {
+                    chooser.IsOpen = false;
+                    return;
+                }
                 if (!keepOpen) chooser.IsOpen = false;
-                if (editor.Document.Version == queryVersion) run();
-                else chooser.IsOpen = false;
-            });
+                run();
+            }
+            var button = Ui.Button(title, Apply);
+            button.Background = Brushes.Transparent;
             button.Focusable = false;
             button.HorizontalContentAlignment = HorizontalAlignment.Left;
             var titleText = Ui.Text(title);
@@ -483,26 +472,20 @@ internal sealed partial class TextNoteView
             button.Height = double.NaN;
             button.Padding = new Thickness(9, 5, 9, 5);
             choices.Children.Add(button);
-            actions.Add((button, () => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))));
+            actions.Add((button, Apply));
         }
-        int start = triggerStart, length = triggerLength;
         void Insert(string value)
         {
+            int start = queryRange.Start, length = queryRange.End - start;
             editor.Document.Replace(start, length, queryRange.Close + value + queryRange.Open);
             editor.Select(start + queryRange.Close.Length + value.Length, 0);
             FocusEditor();
         }
-        if (mode == "命令")
+        if (mode is "命令" or "插入块")
         {
-            // The block handle is intentionally removed from the canvas so the
-            // left resize band remains usable. Keep the block actions in the
-            // command chooser and keyboard shortcuts instead.
-            bool typedCommand = triggerLength == 1 &&
-                editor.Document.GetCharAt(triggerStart) is '/' or '／';
-            if (!typedCommand)
+            if (mode == "命令")
             {
-                foreach (var (name, run) in Commands(editor.CurrentBlock)
-                    .Where(item => !item.Name.StartsWith("转换为", StringComparison.CurrentCulture)))
+                foreach (var (name, run) in Commands(editor.CurrentBlock))
                     if (name.Contains(query, StringComparison.CurrentCultureIgnoreCase))
                         Add(name, "当前块", run);
             }
@@ -546,6 +529,6 @@ internal sealed partial class TextNoteView
             }, keepOpen: true);
         }
         if (actions.Count == 0) choices.Children.Add(Ui.Text("没有匹配项", 13, "MutedBrush"));
-        SelectChoice(0);
+        else SelectChoice(0);
     }
 }

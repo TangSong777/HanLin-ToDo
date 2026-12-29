@@ -139,6 +139,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
         SetupMarkdown();
         editor.TextChanged += (_, _) =>
         {
+            if (chooser.IsOpen) chooser.IsOpen = false;
             RefreshHint();
             QueueIndex();
             Edited?.Invoke();
