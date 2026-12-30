@@ -70,7 +70,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
         Layout.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
         AddMetadata();
         Layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        HeaderActions.Children.Add(Ui.Button("关闭文本便签", () => CloseRequested?.Invoke(), "close"));
+        HeaderActions.Children.Add(Ui.CaptionClose("关闭文本便签", () => CloseRequested?.Invoke()));
 
         editor = new TextNoteEditor(DisplayAttachment)
         {

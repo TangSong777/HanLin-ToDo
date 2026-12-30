@@ -22,8 +22,7 @@ internal static class SettingsChrome
     internal static Border Header(Window window, string title, Action dismiss)
     {
         var caption = new DockPanel { Height = 45, Margin = new(18, 0, 10, 0) };
-        var close = Ui.Button("关闭", dismiss, "close");
-        close.VerticalAlignment = VerticalAlignment.Center;
+        var close = Ui.CaptionClose("关闭", dismiss);
         close.ToolTip = "关闭（Esc）";
         DockPanel.SetDock(close, Dock.Right);
         caption.Children.Add(close);

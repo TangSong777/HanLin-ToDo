@@ -80,6 +80,9 @@
             <Trigger Property="IsPressed" Value="True">
               <Setter TargetName="Press" Property="Opacity" Value="1"/>
             </Trigger>
+            <Trigger Property="IsEnabled" Value="True">
+              <Setter Property="Cursor" Value="Hand"/>
+            </Trigger>
             <Trigger Property="IsEnabled" Value="False">
               <Setter TargetName="Caption" Property="Opacity" Value="0.5"/>
             </Trigger>

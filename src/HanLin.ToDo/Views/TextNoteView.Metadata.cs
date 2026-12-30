@@ -1,17 +1,16 @@
 using System;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Input;
 
 namespace HanLin.ToDo;
 
 internal sealed partial class TextNoteView
 {
-    private readonly DatePicker datePicker = new()
+    private readonly NoteDatePicker datePicker = new()
     {
         Style = (Style)Application.Current.FindResource("QuickDatePicker"),
-        Tag = "修改便签日期", FirstDayOfWeek = DayOfWeek.Monday,
-        Width = 24, Height = 29, Cursor = Cursors.Hand
+        Tag = "修改便签日期",
+        Width = 24, Height = 29
     };
     private readonly TextBlock dateText = Label("", 12, "MutedBrush");
     private readonly TextBlock categoryText = Label("", 12, "MutedBrush");
@@ -25,7 +24,6 @@ internal sealed partial class TextNoteView
         var bar = new DockPanel { Margin = new Thickness(6, 0, 8, 0) };
         var date = Ui.Button("修改便签日期", () => datePicker.IsDropDownOpen = true);
         date.Content = dateText;
-        date.Cursor = Cursors.Hand;
         date.Padding = new Thickness(1, 0, 5, 0);
         datePicker.CalendarClosed += (_, _) =>
         {
@@ -37,7 +35,6 @@ internal sealed partial class TextNoteView
         bar.Children.Add(date);
         var archive = Ui.Button("归档便签", () => ArchiveRequested?.Invoke());
         archive.HorizontalAlignment = HorizontalAlignment.Right;
-        archive.Cursor = Cursors.Hand;
         archive.Padding = new Thickness(5, 0, 5, 0);
         categoryText.TextTrimming = TextTrimming.CharacterEllipsis;
         var icon = Ui.Glyph("archive");

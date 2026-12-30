@@ -4,6 +4,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
@@ -397,6 +398,14 @@ internal static class Ui
         }
         AutomationProperties.SetName(button, label);
         button.Click += (_, _) => pressed();
+        return button;
+    }
+
+    public static Button CaptionClose(string label, Action close)
+    {
+        var button = Button(label, close, "close");
+        button.Cursor = Cursors.Arrow;
+        button.VerticalAlignment = VerticalAlignment.Center;
         return button;
     }
 
