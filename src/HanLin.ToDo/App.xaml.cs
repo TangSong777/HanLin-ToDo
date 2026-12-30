@@ -757,10 +757,10 @@ public partial class App : Application
 
     private void ToggleWindows()
     {
-        // The shell can queue several clicks before the UI thread gets a turn.
-        // Apply their final intent once, without delaying an isolated click.
+        // Let pending shell clicks drain before applying the group's final visibility.
+        // Explicit commands flush this request first to preserve their order.
         if (requestedVisibility is null)
-            Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(ApplyRequestedVisibility));
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(ApplyRequestedVisibility));
         requestedVisibility = !(requestedVisibility ?? preferences.WindowsVisible);
     }
 
