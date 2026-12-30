@@ -30,16 +30,22 @@ internal sealed class NoteMarkup
     {
         public override BlockState TryContinue(BlockProcessor processor, Block block)
         {
-            if (block is ParagraphBlock { Parent: MarkdownDocument } paragraph &&
-                paragraph.Lines.Count >= 2 && !processor.Line.AsSpan().Contains('|'))
+            if (block is ParagraphBlock paragraph && paragraph.Lines.Count >= 2 &&
+                !processor.Line.AsSpan().Contains('|'))
             {
+                // A pasted table may follow prose in the same Markdown paragraph.
+                // Only scan the preceding run of pipe rows when that run ends.
                 var lines = paragraph.Lines.Lines;
-                var separator = lines[1].Slice.AsSpan();
-                if (separator.Contains('|') && separator.Contains('-') &&
-                    !separator.ContainsAnyExcept("|-: \t") && lines[0].Slice.AsSpan().Contains('|'))
+                for (int i = paragraph.Lines.Count - 1; i > 0; i--)
                 {
-                    processor.Close(block);
-                    return BlockState.None;
+                    var row = lines[i].Slice.AsSpan();
+                    if (!row.Contains('|')) break;
+                    if (row.Contains('-') && !row.ContainsAnyExcept("|-: \t") &&
+                        lines[i - 1].Slice.AsSpan().Contains('|'))
+                    {
+                        processor.Close(block);
+                        return BlockState.None;
+                    }
                 }
             }
             return base.TryContinue(processor, block);
@@ -83,13 +89,19 @@ internal sealed class NoteMarkup
             if (start < 0 || end > document.TextLength || start >= end) continue;
             switch (item)
             {
-                case Table table when table.Parent is MarkdownDocument:
+                case Table table:
                     if (!TextNoteAttachmentCatalog.Token.IsMatch(source.AsSpan(start, end - start)))
                     {
                         var rows = table.OfType<TableRow>().ToArray();
                         int firstLine = document.GetLineByOffset(start).LineNumber;
                         int last = document.GetLineByOffset(end - 1).LineNumber;
                         if (rows.Length == 0 || last - firstLine != rows.Length) break;
+                        // A flush-left table directly after a list or quote can be parsed
+                        // as its lazy continuation. Never replace a nested row's prefix.
+                        if (table.Parent is not MarkdownDocument &&
+                            (table.Parent is not (ListItemBlock or QuoteBlock) ||
+                             !IsFlushLeftTable(document, firstLine, last)))
+                            break;
                         int columns = rows.Max(row => row.Count);
                         Tables[firstLine + 1] = new Row(table, null, columns);
                         for (int index = 0; index < rows.Length; index++)
@@ -187,6 +199,17 @@ internal sealed class NoteMarkup
             Add(end - 4, end, "marker");
         }
         wrappers.Sort((a, b) => a.Start.CompareTo(b.Start));
+    }
+
+    private static bool IsFlushLeftTable(TextDocument document, int first, int last)
+    {
+        for (int number = first; number <= last; number++)
+        {
+            var line = document.GetLineByNumber(number);
+            if (line.Length == 0 || document.GetCharAt(line.Offset) != '|')
+                return false;
+        }
+        return true;
     }
 
     internal bool IsCodeLine(int number) => codeLines.Contains(number);
