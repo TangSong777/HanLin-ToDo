@@ -46,7 +46,8 @@ internal sealed partial class NoteView : DesktopNoteView
     private bool deferredRowRefresh;
     private bool pendingExpanded = true;
     private bool completedViewExpanded = true;
-    private bool? searchCompletedExpanded;
+    private bool searchPendingExpanded = true;
+    private bool searchCompletedExpanded = true;
     private readonly HashSet<string> enteringRows = [];
     private readonly List<TodoItem> rowOrder = [];
     // Refresh the shared row styles only when the theme changes.
@@ -86,7 +87,10 @@ internal sealed partial class NoteView : DesktopNoteView
 
         pendingButton = CreateGroupButton("待办", () =>
         {
-            pendingExpanded = !pendingExpanded;
+            if (SearchQuery.Length > 0)
+                searchPendingExpanded = !searchPendingExpanded;
+            else
+                pendingExpanded = !pendingExpanded;
             Render();
         });
         taskList.Children.Add(pendingButton);
@@ -178,6 +182,14 @@ internal sealed partial class NoteView : DesktopNoteView
         notice.IsVisibleChanged += (_, _) => taskCount.Visibility = notice.Visibility == Visibility.Visible
             ? Visibility.Hidden : Visibility.Visible;
         footer.Children.Add(status);
+        footer.SizeChanged += (_, args) =>
+        {
+            // Reserve room for the search button and resize grip on narrow cards.
+            bool wasCompact = viewLabel.MaxWidth < 56;
+            viewLabel.MaxWidth = Math.Clamp(args.NewSize.Width - 75, 24, 92);
+            if (wasCompact != (viewLabel.MaxWidth < 56))
+                RefreshTaskNavigation();
+        };
         var footerBand = MakeFooter(footer);
         Grid.SetRow(footerBand, 3);
         Layout.Children.Add(footerBand);
@@ -209,8 +221,7 @@ internal sealed partial class NoteView : DesktopNoteView
         button.AutomationName((expanded ? "折叠" : "展开") + label);
     }
 
-    private bool PendingExpanded => pendingExpanded || ActiveView == TodoViews.Trash && SearchQuery.Length == 0;
-    private bool CompletedExpanded => SearchQuery.Length > 0 ? searchCompletedExpanded ?? true
+    private bool CompletedExpanded => SearchQuery.Length > 0 ? searchCompletedExpanded
         : ActiveView == TodoViews.Completed ? completedViewExpanded : settings.ShowCompleted;
 
     public void ExpandCompletedView()
@@ -357,7 +368,6 @@ internal sealed partial class NoteView : DesktopNoteView
         Ui.DismissToolTip(taskScroll);
         taskRows.Clear();
         rowOrder.Clear();
-        RefreshTaskNavigation();
 
         string query = SearchQuery;
         string view = ActiveView;
@@ -366,6 +376,8 @@ internal sealed partial class NoteView : DesktopNoteView
         UpdateTextNoteDisclosure();
         if (trash)
         {
+            selected.Clear();
+            RefreshTaskNavigation();
             pending.Children.Clear();
             completed.Children.Clear();
             RenderTrash();
@@ -381,14 +393,15 @@ internal sealed partial class NoteView : DesktopNoteView
         var completedRows = new List<UIElement>();
         taskCount.Text = query.Length > 0 || view == TodoViews.Completed ? $"{visible.Length} 项" : $"{remaining.Length} 项";
         taskCount.Visibility = Visibility.Visible;
-        LabelGroup(pendingButton, "待办", remaining.Length, pendingExpanded);
-        if (pendingExpanded && remaining.Length == 0)
+        bool showPending = query.Length > 0 ? searchPendingExpanded : pendingExpanded;
+        LabelGroup(pendingButton, "待办", remaining.Length, showPending);
+        if (showPending && remaining.Length == 0)
         {
             var empty = Label(query.Length == 0 ? "暂无待办" : "没有匹配的待办", 13, "MutedBrush");
             empty.Margin = new Thickness(6, 12, 6, 10);
             pendingRows.Add(empty);
         }
-        if (pendingExpanded)
+        if (showPending)
             foreach (var item in remaining)
                 pendingRows.Add(RowFor(item, reusable));
 
@@ -414,6 +427,10 @@ internal sealed partial class NoteView : DesktopNoteView
                 completedRows.Add(empty);
             }
         }
+        // Filters, folded groups and the archive limit can all hide earlier selections.
+        if (selected.Count != 0)
+            selected.IntersectWith(rowOrder);
+        RefreshTaskNavigation();
         SetRows(pending.Children, pendingRows);
         SetRows(completed.Children, completedRows);
         UpdateExpandAllButton();
@@ -475,6 +492,8 @@ internal sealed partial class NoteView : DesktopNoteView
     private TaskRow MakeRow(TodoItem item)
     {
         var grid = CreateRowHeader();
+        if (!CanReorder)
+            grid.ColumnDefinitions[0].Width = new GridLength(0);
         var task = new TaskRow(item);
         var check = task.Check;
         check.Style = rowStyles!.Value.Check;

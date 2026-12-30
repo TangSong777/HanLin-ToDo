@@ -17,6 +17,7 @@ namespace HanLin.ToDo;
 internal sealed partial class NoteView
 {
     private bool searchQueued;
+    private double? scrollBeforeSearch;
     private TextBox quickInput = null!;
     private DatePicker quickDate = null!;
     private System.Windows.Controls.Calendar? quickKeyboardCalendar;
@@ -115,35 +116,69 @@ internal sealed partial class NoteView
         };
         quickTime.DropDownClosed += (_, _) => RefreshDeferredRows();
 
+        panel.Children.Add(CreateTaskSearch());
+        PreviewKeyDown += TaskShortcuts;
+        KeyDown += DismissSearchOrSelection;
+        return panel;
+    }
+
+    private DockPanel CreateTaskSearch()
+    {
         searchInput = Ui.Input("搜索待办");
         searchInput.MaxLength = 300;
+        searchRow = new DockPanel { Margin = new Thickness(0, 5, 0, 0), Visibility = Visibility.Collapsed };
+        var clearSearch = Ui.Button("清空", () =>
+        {
+            searchInput.Clear();
+            searchInput.Focus();
+        });
+        clearSearch.AutomationName("清空搜索词");
+        clearSearch.Visibility = Visibility.Collapsed;
+        clearSearch.Margin = new Thickness(4, 0, 0, 0);
+        clearSearch.Padding = new Thickness(6, 0, 6, 0);
+        void UpdateClearButton() => clearSearch.Visibility =
+            searchInput.Text.Length > 0 && searchRow.ActualWidth >= 150 ? Visibility.Visible : Visibility.Collapsed;
+        searchRow.SizeChanged += (_, _) => UpdateClearButton();
         searchInput.TextChanged += (_, _) =>
         {
-            searchCompletedExpanded = null;
+            UpdateClearButton();
+            searchPendingExpanded = searchCompletedExpanded = true;
             if (searchQueued) return;
             searchQueued = true;
-            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
-            {
-                searchQueued = false;
-                Render(reuseRows: true);
-            }));
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(ApplySearch));
         };
-        searchRow = new DockPanel { Margin = new Thickness(0, 5, 0, 0), Visibility = Visibility.Collapsed };
         var closeSearch = Ui.Button("关闭搜索", CloseSearch, "close");
-        closeSearch.Margin = new Thickness(4, 0, 0, 0);
+        closeSearch.Margin = new Thickness(2, 0, 0, 0);
+        closeSearch.Width = 26;
         DockPanel.SetDock(closeSearch, Dock.Right);
         searchRow.Children.Add(closeSearch);
+        DockPanel.SetDock(clearSearch, Dock.Right);
+        searchRow.Children.Add(clearSearch);
         searchRow.Children.Add(Watermark(searchInput, "搜索全部任务"));
-        panel.Children.Add(searchRow);
         searchInput.KeyDown += (_, args) =>
         {
-            if (args.Key != Key.Escape) return;
-            CloseSearch();
+            if (Keyboard.Modifiers != ModifierKeys.None || args.Key is not (Key.Enter or Key.Down))
+                return;
             args.Handled = true;
+            ApplySearch();
+            if (rowOrder.Count > 0)
+                taskRows[rowOrder[0]].Check.Focus();
         };
 
-        PreviewKeyDown += TaskShortcuts;
-        return panel;
+        return searchRow;
+    }
+
+    private void DismissSearchOrSelection(object sender, KeyEventArgs args)
+    {
+        if (args.Key != Key.Escape || Keyboard.Modifiers != ModifierKeys.None || IsPickerOpen)
+            return;
+        if (searchRow.Visibility == Visibility.Visible)
+            CloseSearch();
+        else if (selecting)
+            EndSelection();
+        else
+            return;
+        args.Handled = true;
     }
 
     private Grid CreateQuickDeadlineRow()
@@ -272,10 +307,13 @@ internal sealed partial class NoteView
 
     private void RefreshTaskNavigation()
     {
-        string label = selecting ? $"已选 {selected.Count} 项" : TodoViews.Label(ActiveView);
-        viewLabel.Text = label;
+        string label = selecting ? $"已选 {selected.Count} 项"
+            : SearchQuery.Length > 0 ? "搜索结果" : TodoViews.Label(ActiveView);
+        viewLabel.Text = viewLabel.MaxWidth >= 56 ? label
+            : selecting ? $"{selected.Count} 项"
+            : SearchQuery.Length > 0 ? "结果" : label;
         viewButton.ToolTip = selecting ? "批量操作" : "筛选待办 · " + label;
-        viewButton.AutomationName(selecting ? "批量操作" : "筛选待办");
+        viewButton.AutomationName((selecting ? "批量操作 " : "筛选待办 ") + label);
         if (undoId is not null && !snapshot.Catalog.Deleted.Any(task => task.Id == undoId || task.BatchId == undoId))
             ShowUndo(null);
     }
@@ -322,6 +360,23 @@ internal sealed partial class NoteView
         searchInput.SelectAll();
     }
 
+    private void ApplySearch()
+    {
+        if (!searchQueued) return;
+        searchQueued = false;
+        bool filtering = SearchQuery.Length > 0;
+        if (filtering)
+            scrollBeforeSearch ??= taskScroll.VerticalOffset;
+        Render(reuseRows: true);
+        if (filtering)
+            taskScroll.ScrollToTop();
+        else if (scrollBeforeSearch is { } offset)
+        {
+            taskScroll.ScrollToVerticalOffset(offset);
+            scrollBeforeSearch = null;
+        }
+    }
+
     private void CloseSearch()
     {
         searchRow.Visibility = Visibility.Collapsed;
@@ -337,6 +392,8 @@ internal sealed partial class NoteView
             ShowSearch();
         else if (args.Key == Key.N)
             quickInput.Focus();
+        else if (args.Key == Key.A && selecting && Keyboard.FocusedElement is not TextBoxBase)
+            SelectVisibleTasks();
         else if (args.Key == Key.OemComma)
             SettingsRequested?.Invoke();
         else
@@ -531,9 +588,9 @@ internal sealed partial class NoteView
             DoneChanged?.Invoke(item, enabled);
             return;
         }
-        if (enabled) selected.Add(item);
-        else selected.Remove(item);
-        RefreshTaskNavigation();
+        bool changed = enabled ? selected.Add(item) : selected.Remove(item);
+        if (changed)
+            RefreshTaskNavigation();
     }
 
     public void EndSelection()
@@ -543,17 +600,29 @@ internal sealed partial class NoteView
         Render();
     }
 
+    private void SelectVisibleTasks()
+    {
+        if (!selecting) return;
+        ApplySearch();
+        selected.UnionWith(rowOrder);
+        foreach (var row in taskRows.Values)
+            row.Check.IsChecked = true;
+        RefreshTaskNavigation();
+    }
+
     private void FillBatchMenu(ContextMenu menu)
     {
-        menu.Items.Add(Menu("选择当前可见的任务", () =>
-        {
-            foreach (var item in VisibleTasks())
-                if (item.Done ? CompletedExpanded : PendingExpanded)
-                    selected.Add(item);
-            Render();
-        }));
+        menu.Items.Add(Menu("选择当前可见的任务", SelectVisibleTasks, gesture: "Ctrl+A"));
         if (selected.Count > 0)
-            menu.Items.Add(Menu($"将 {selected.Count} 项移到回收站", () => BatchDeleteRequested?.Invoke(selected.ToArray())));
+        {
+            var targets = selected.ToArray();
+            menu.Items.Add(Menu($"将 {targets.Length} 项移到回收站", () =>
+            {
+                ApplySearch();
+                if (selecting && selected.SetEquals(targets))
+                    BatchDeleteRequested?.Invoke(targets);
+            }));
+        }
         menu.Items.Add(Menu("结束选择", EndSelection));
     }
 

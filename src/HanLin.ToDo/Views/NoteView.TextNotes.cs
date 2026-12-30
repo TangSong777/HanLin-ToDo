@@ -229,6 +229,8 @@ internal sealed partial class NoteView
 
     public void RevealTextNoteEntry(Guid id)
     {
+        if (SearchQuery.Length > 0)
+            CloseSearch();
         var category = allEntries.FirstOrDefault(entry => entry.Id == id).Info?.Archive;
         if (selectedArchive != category)
         {
@@ -276,7 +278,7 @@ internal sealed partial class NoteView
     private void UpdateTextNoteDisclosure()
     {
         int count = textNoteItems.Count;
-        textNoteGroup.Visibility = ActiveView == TodoViews.Trash && SearchQuery.Length == 0
+        textNoteGroup.Visibility = ActiveView == TodoViews.Trash || SearchQuery.Length > 0
             ? Visibility.Collapsed : Visibility.Visible;
         textNoteRows.Visibility = textNotesExpanded ? Visibility.Visible : Visibility.Collapsed;
         noTextNotes.Visibility = textNotesExpanded && count == 0 ? Visibility.Visible : Visibility.Collapsed;

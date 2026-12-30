@@ -47,10 +47,6 @@ public partial class App : Application
     private bool ownsInstance;
     private DisplayLayout displayLayout = null!;
     private DispatcherTimer? displayTimer;
-    private DispatcherTimer? reloadTimer;
-    private FileSystemWatcher? taskWatcher;
-    private int taskReloadQueued;
-    private int taskReloadNeedsVerification;
     private volatile bool displayChangePending;
     private bool restoringDisplayLayout;
     private bool retryDisplayPlacement;
@@ -169,13 +165,8 @@ public partial class App : Application
                 DeliverReminders();
                 note.RefreshTime();
             }, Dispatcher);
-            // External edits are delivered by FileSystemWatcher. Keep a slow
-            // verification pass for network/removable filesystems that may
-            // omit or coalesce notifications.
-            reloadTimer = new DispatcherTimer(TimeSpan.FromSeconds(60), DispatcherPriority.Background,
-                (_, _) => ReloadTasks(verifyContents: true), Dispatcher);
-            reloadTimer.Start();
-
+            reloadTimer = new DispatcherTimer(TimeSpan.FromMinutes(1), DispatcherPriority.Background,
+                (_, _) => VerifyTaskDirectory(), Dispatcher);
             settingsWait = ThreadPool.RegisterWaitForSingleObject(settingsSignal,
                 (_, _) => Dispatcher.BeginInvoke(new Action(ShowSettings)),
                 null, Timeout.Infinite, executeOnlyOnce: false);
@@ -704,15 +695,12 @@ public partial class App : Application
         }
     }
 
-    private void ReloadTasks() => ReloadTasks(verifyContents: false);
-
-    private void ReloadTasks(bool verifyContents)
+    private void ReloadTasks(bool verifyArchive = true)
     {
         const string readError = "无法读取 todo.md，请检查工作目录、文件权限及编码。";
         try
         {
-            if (tasks.Reload(current, verifyContents) is not { } next)
-                return;
+            var next = tasks.Reload(current, verifyArchive);
             if (!ReferenceEquals(next, current))
             {
                 current = next;
@@ -723,81 +711,6 @@ public partial class App : Application
         catch (Exception ex) when (IsExpected(ex))
         {
             note.ShowNotice(readError);
-        }
-    }
-
-    private void ConfigureTaskWatcher()
-    {
-        taskWatcher?.Dispose();
-        taskWatcher = null;
-        string? directory = Path.GetDirectoryName(tasks.Path);
-        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
-            return;
-        try
-        {
-            var watcher = new FileSystemWatcher(directory)
-            {
-                Filter = "*",
-                IncludeSubdirectories = true,
-                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite |
-                    NotifyFilters.Size | NotifyFilters.CreationTime | NotifyFilters.Attributes
-            };
-            watcher.Changed += OnTaskFileChanged;
-            watcher.Created += OnTaskFileChanged;
-            watcher.Deleted += OnTaskFileChanged;
-            watcher.Renamed += OnTaskFileRenamed;
-            watcher.Error += OnTaskWatcherError;
-            watcher.EnableRaisingEvents = true;
-            taskWatcher = watcher;
-        }
-        catch (Exception ex) when (IsExpected(ex) || ex is ArgumentException or InvalidOperationException)
-        {
-            // The 60-second verification timer remains available when a
-            // provider cannot create a watcher for the selected directory.
-            LogError("TaskWatcher", ex);
-        }
-    }
-
-    private void OnTaskFileChanged(object sender, FileSystemEventArgs args)
-    {
-        if (IsTaskFilePath(args.FullPath))
-            QueueTaskReload(verifyContents: false);
-    }
-
-    private void OnTaskFileRenamed(object sender, RenamedEventArgs args)
-    {
-        if (IsTaskFilePath(args.OldFullPath) || IsTaskFilePath(args.FullPath))
-            QueueTaskReload(verifyContents: false);
-    }
-
-    private void OnTaskWatcherError(object sender, ErrorEventArgs args) => QueueTaskReload(verifyContents: true);
-
-    private bool IsTaskFilePath(string path)
-    {
-        string name = Path.GetFileName(path);
-        return name.Equals(Path.GetFileName(tasks.Path), StringComparison.OrdinalIgnoreCase)
-            || name.Equals("已完成.md", StringComparison.OrdinalIgnoreCase)
-            || name.Equals(".待办归档事务.json", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private void QueueTaskReload(bool verifyContents)
-    {
-        if (verifyContents)
-            Interlocked.Exchange(ref taskReloadNeedsVerification, 1);
-        if (Dispatcher.HasShutdownStarted || Interlocked.Exchange(ref taskReloadQueued, 1) != 0)
-            return;
-        try
-        {
-            Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
-            {
-                Interlocked.Exchange(ref taskReloadQueued, 0);
-                bool verify = Interlocked.Exchange(ref taskReloadNeedsVerification, 0) != 0;
-                ReloadTasks(verify);
-            }));
-        }
-        catch (InvalidOperationException)
-        {
-            Interlocked.Exchange(ref taskReloadQueued, 0);
         }
     }
 
@@ -889,6 +802,7 @@ public partial class App : Application
         timer?.Stop();
         reloadTimer?.Stop();
         taskWatcher?.Dispose();
+        archiveWatcher?.Dispose();
         displayTimer?.Stop();
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
