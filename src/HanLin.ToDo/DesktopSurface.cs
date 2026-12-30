@@ -916,10 +916,10 @@ internal static partial class Native
         if (message == SysCommand && (command.ToInt64() & 0xFFF0) == MinimizeCommand)
             return true;
 
-        // A direct ShowWindow(SW_MINIMIZE) bypasses WM_SYSCOMMAND. Let WPF
-        // finish the size transition, then restore the bounds without taking focus.
+        // Direct ShowWindow calls bypass WM_SYSCOMMAND. Finish WM_SIZE first,
+        // then restore before queued layout and docking can use minimized bounds.
         if (message == SizeMessage && command == SizeMinimized && HwndSource.FromHwnd(window) is { } source)
-            source.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            source.Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() =>
             {
                 if (!source.IsDisposed && IsIconic(window))
                     RestoreWindow(window, ShowNoActivate);
