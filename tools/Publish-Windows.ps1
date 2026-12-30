@@ -21,10 +21,11 @@ if ($stagingPath.TrimEnd('\', '/') -eq $outputPath.TrimEnd('\', '/')) {
 $tempRoot = [IO.Path]::GetTempPath()
 $buildName = 'HanLin-ToDo-build-' + [Guid]::NewGuid().ToString('N')
 $artifacts = New-Item -ItemType Directory -Path (Join-Path $tempRoot $buildName)
+# Keep ReadyToRun assemblies directly mappable. Inno Setup compresses the download.
 $publishArgs = @(
     'publish', $project, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true'
-    '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true'
-    '-p:EnableCompressionInSingleFile=true', '-p:DebugType=none', '-p:DebugSymbols=false'
+    '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true', '-p:PublishReadyToRun=true'
+    '-p:EnableCompressionInSingleFile=false', '-p:DebugType=none', '-p:DebugSymbols=false'
     '-warnaserror', '--nologo', '--artifacts-path', $artifacts.FullName, '-o', $stagingPath
 )
 try {
