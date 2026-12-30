@@ -37,6 +37,7 @@ public partial class App : Application
     private CaptureWindow? capture;
     private SettingsWindow? settingsWindow;
     private Forms.NotifyIcon? tray;
+    private bool? requestedVisibility;
     private TrayMenu? trayMenu;
     private Drawing.Icon? trayIcon;
     private Forms.ToolStripMenuItem? visibleMenu;
@@ -317,6 +318,7 @@ public partial class App : Application
 
     private void ShowCapture()
     {
+        ApplyRequestedVisibility();
         if (capture is null)
         {
             capture = new CaptureWindow(preferences.Theme, AddTask, Path.GetDirectoryName(tasks.Path) ?? "");
@@ -425,6 +427,7 @@ public partial class App : Application
 
     private void ShowSettings(Forms.Screen screen)
     {
+        ApplyRequestedVisibility();
         if (settingsWindow is null)
         {
             try
@@ -754,21 +757,37 @@ public partial class App : Application
 
     private void ToggleWindows()
     {
-        bool visible = !preferences.WindowsVisible;
-        preferences = preferences with { WindowsVisible = visible };
-        try
+        // The shell can queue several clicks before the UI thread gets a turn.
+        // Apply their final intent once, without delaying an isolated click.
+        if (requestedVisibility is null)
+            Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(ApplyRequestedVisibility));
+        requestedVisibility = !(requestedVisibility ?? preferences.WindowsVisible);
+    }
+
+    private void ApplyRequestedVisibility()
+    {
+        if (requestedVisibility is not { } visible)
+            return;
+        requestedVisibility = null;
+        if (preferences.WindowsVisible != visible)
         {
-            storage.Save(preferences);
-        }
-        catch (Exception ex) when (IsExpected(ex))
-        {
-            LogError("WindowVisibility", ex);
-            ShowTrayNotice("窗口已切换，但暂时无法保存显示状态。");
+            preferences = preferences with { WindowsVisible = visible };
+            try
+            {
+                storage.Save(preferences);
+            }
+            catch (Exception ex) when (IsExpected(ex))
+            {
+                LogError("WindowVisibility", ex);
+                ShowTrayNotice("窗口已切换，但暂时无法保存显示状态。");
+            }
         }
 
         // Keep draft editors alive. Modal dialogs must retain their own lifetime.
         foreach (var window in Windows.OfType<TrayWindow>().ToArray())
         {
+            if (window.IsVisible == visible)
+                continue;
             if (visible)
                 window.Show();
             else

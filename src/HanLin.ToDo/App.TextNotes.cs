@@ -21,6 +21,7 @@ public partial class App
 
     private void NewTextNote()
     {
+        ApplyRequestedVisibility();
         var screen = Forms.Screen.FromPoint(Forms.Cursor.Position);
         var area = screen.WorkingArea;
         int offset = 26 * (textNotes.Values.Count(note => note.Visible) % 6);
@@ -279,6 +280,7 @@ public partial class App
 
     private void RestoreTextNotes()
     {
+        ApplyRequestedVisibility();
         TextNote? first = null;
         foreach (Guid id in textNoteOrder)
         {
@@ -297,6 +299,7 @@ public partial class App
 
     private bool TryExit()
     {
+        ApplyRequestedVisibility();
         if (textNotes.Values.Any(textNote => !textNote.PrepareForExit()))
         {
             ShowTrayNotice("部分文本便签无法保存，请检查后再退出。");
@@ -308,6 +311,7 @@ public partial class App
 
     protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
     {
+        ApplyRequestedVisibility();
         if (textNotes.Values.Any(textNote => !textNote.PrepareForExit()))
             e.Cancel = true;
         base.OnSessionEnding(e);
