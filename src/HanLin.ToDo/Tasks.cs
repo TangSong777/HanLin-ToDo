@@ -174,11 +174,12 @@ internal sealed partial class TaskFile(string path)
     private bool hasReadStamp;
     private TodoSnapshot? parsedSnapshot;
 
-    // The two-second poll skips unchanged files, with a read every minute for
-    // file systems that can report identical metadata for different contents.
-    public TodoSnapshot? Reload(TodoSnapshot current)
+    // File-system notifications normally call this only after a change. The
+    // explicit verification path remains available for filesystems that report
+    // an unchanged timestamp and length after an external edit.
+    public TodoSnapshot? Reload(TodoSnapshot current, bool verifyContents = false)
     {
-        bool checkContents = ++quietChecks >= 30;
+        bool checkContents = verifyContents || ++quietChecks >= 30;
         // Invalidate the observation until the metadata check or a stable read succeeds.
         bool hadStamp = hasReadStamp;
         hasReadStamp = false;
