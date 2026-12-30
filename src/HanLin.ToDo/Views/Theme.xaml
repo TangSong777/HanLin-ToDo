@@ -235,6 +235,9 @@
       <Trigger Property="IsMouseOver" Value="True">
         <Setter Property="Background" Value="{DynamicResource RowHoverBrush}"/>
       </Trigger>
+      <Trigger Property="IsKeyboardFocusWithin" Value="True">
+        <Setter Property="Background" Value="{DynamicResource TintBrush}"/>
+      </Trigger>
     </Style.Triggers>
   </Style>
   <Style x:Key="SoftTextNoteOpen" TargetType="Button">

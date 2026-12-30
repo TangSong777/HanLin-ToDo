@@ -155,14 +155,14 @@ internal sealed partial class NoteView
         DockPanel.SetDock(clearSearch, Dock.Right);
         searchRow.Children.Add(clearSearch);
         searchRow.Children.Add(Watermark(searchInput, "搜索全部任务"));
-        searchInput.KeyDown += (_, args) =>
+        searchInput.PreviewKeyDown += (_, args) =>
         {
-            if (Keyboard.Modifiers != ModifierKeys.None || args.Key is not (Key.Enter or Key.Down))
+            if (Keyboard.Modifiers != ModifierKeys.None || args.Key is not (Key.Enter or Key.Down or Key.Up))
                 return;
             args.Handled = true;
             ApplySearch();
             if (rowOrder.Count > 0)
-                taskRows[rowOrder[0]].Check.Focus();
+                taskRows[args.Key == Key.Up ? rowOrder[^1] : rowOrder[0]].Check.Focus();
         };
 
         return searchRow;

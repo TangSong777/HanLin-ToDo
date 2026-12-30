@@ -542,7 +542,7 @@ internal sealed partial class NoteView : DesktopNoteView
         check.Unchecked += (_, _) => SetRowSelectionOrDone(task, false);
         check.PreviewKeyDown += (_, args) =>
         {
-            if (args.Key is Key.Up or Key.Down)
+            if (Keyboard.Modifiers == ModifierKeys.None && args.Key is Key.Up or Key.Down)
             {
                 args.Handled = true;
                 MoveRowFocus(task.Item, args.Key == Key.Up ? -1 : 1);
@@ -657,10 +657,10 @@ internal sealed partial class NoteView : DesktopNoteView
         if (index < 0)
             return;
         int next = index + delta;
-        if (next < 0 || next >= rowOrder.Count)
-            return;
-        if (taskRows.TryGetValue(rowOrder[next], out var row))
-            row.Check.Focus();
+        if (next < 0 && searchRow.Visibility == Visibility.Visible)
+            ShowSearch();
+        else if (next >= 0 && next < rowOrder.Count)
+            taskRows[rowOrder[next]].Check.Focus();
     }
 
     private sealed class DetailHeading(TodoItem item) : Border
