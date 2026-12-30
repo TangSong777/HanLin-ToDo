@@ -15,15 +15,40 @@ namespace HanLin.ToDo;
 
 internal sealed partial class NoteView
 {
-    private sealed class TaskRow(TodoItem item)
+    private sealed class TaskRow(TodoItem item, Grid header)
     {
         // Offsets move when another Markdown line is inserted or removed.
         public TodoItem Item { get; set; } = item;
         public Border Face { get; } = new();
         public Border Feedback { get; } = new() { CornerRadius = new CornerRadius(5), Opacity = 0, IsHitTestVisible = false };
         public CheckBox Check { get; } = new();
-        public Thumb? Handle { get; set; }
+        public Grid Header { get; } = header;
+        public Thumb? ReorderGrip { get; set; }
+        public Thumb? Handle => ReorderGrip is { Visibility: Visibility.Visible } ? ReorderGrip : null;
     }
+
+    private void UpdateReorderHandle(TaskRow row, bool enabled)
+    {
+        if (enabled && row.ReorderGrip == null)
+        {
+            row.ReorderGrip = CreateRowHandle(row.Item.Title, row.Face, row.Item.Done ? completed : pending,
+                move => MoveTask(row.Item, move));
+            row.Header.Children.Insert(0, row.ReorderGrip);
+        }
+        if (row.ReorderGrip is { } grip && (grip.Visibility == Visibility.Visible) != enabled)
+            grip.Visibility = enabled ? Visibility.Visible : Visibility.Hidden;
+        UpdateHandleColumn(row);
+    }
+
+    private void UpdateHandleColumn(TaskRow row)
+    {
+        // Keep titles steady during search, but reclaim the gutter on narrow notes.
+        double width = selecting || (compactRows && row.Handle == null) ? 0 : RowHandleWidth;
+        var column = row.Header.ColumnDefinitions[0];
+        if (column.Width.Value != width)
+            column.Width = new GridLength(width);
+    }
+
     private readonly record struct RowMove(int From, int To, double[]? PreviousTops);
     private sealed record RowDrag(Thumb Handle, Border[] Group, int OriginalIndex, Point Origin,
         Vector GrabOffset, Panel? DropArea)

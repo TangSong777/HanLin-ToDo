@@ -367,7 +367,7 @@ internal sealed partial class NoteView
         bool filtering = SearchQuery.Length > 0;
         if (filtering)
             scrollBeforeSearch ??= taskScroll.VerticalOffset;
-        Render(reuseRows: true);
+        Render(reuseRows: true, searchChanged: true);
         if (filtering)
             taskScroll.ScrollToTop();
         else if (scrollBeforeSearch is { } offset)
@@ -581,8 +581,11 @@ internal sealed partial class NoteView
             : TodoViews.Includes(item, view, lastRender)), settings.Sort).ToArray();
     }
 
-    private void SetRowSelectionOrDone(TodoItem item, bool enabled)
+    private void SetRowSelectionOrDone(TaskRow source, bool enabled)
     {
+        var item = source.Item;
+        if (!taskRows.TryGetValue(item, out var current) || !ReferenceEquals(current, source))
+            return;
         if (!selecting)
         {
             DoneChanged?.Invoke(item, enabled);
