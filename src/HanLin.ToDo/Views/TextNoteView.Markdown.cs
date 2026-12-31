@@ -49,18 +49,16 @@ internal sealed partial class TextNoteView
     {
         editor.FileOpenRequested += OpenPart;
         editor.FileMenuRequested += (part, edit, args) => ShowAttachmentMenu(editor.TextArea, part, edit, args);
-        var menu = SetupEditMenu(editor.TextArea);
-        var copy = new MenuItem { Header = Ui.Text("复制为 Markdown"), Style = (Style)FindResource("SoftMenuItem") };
-        copy.Click += (_, _) =>
+        var menu = Ui.SetupEditMenu(editor.TextArea);
+        menu.Items.Add(Ui.MenuEntry("复制为 Markdown", "markdown", () =>
         {
             try { CopySelection(markdown: true); }
             catch (System.Runtime.InteropServices.ExternalException) { ShowNotice("剪贴板正忙"); }
-        };
-        menu.Items.Add(copy);
-        menu.Items.Add(BlockItem("行内公式  Ctrl+M", () => editor.InsertFormula(false)));
-        menu.Items.Add(BlockItem("公式块  Ctrl+Alt+M", () => editor.InsertFormula(true)));
-        menu.Items.Add(BlockItem("插入链接或引用  Ctrl+K", () => Choose("文档")));
-        menu.Items.Add(BlockItem("块操作", () => Choose("命令")));
+        }));
+        menu.Items.Add(Ui.MenuEntry("行内公式", "math", () => editor.InsertFormula(false), "Ctrl+M"));
+        menu.Items.Add(Ui.MenuEntry("公式块", "math-block", () => editor.InsertFormula(true), "Ctrl+Alt+M"));
+        menu.Items.Add(Ui.MenuEntry("插入链接或引用", "link", () => Choose("文档"), "Ctrl+K"));
+        menu.Items.Add(Ui.MenuEntry("块操作", "blocks", () => Choose("命令"), "Ctrl+/"));
         AddThemeItems(menu, separate: true);
         SetupClipboard();
         editor.TextArea.Caret.PositionChanged += (_, _) => editor.CancelTypingStyle();

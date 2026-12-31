@@ -34,14 +34,6 @@ internal sealed partial class TextNoteView
     internal Func<bool>? Flush { get; set; }
     internal BlockSnapshot Snapshot() => new(Capture(), editor.Model.Keys);
 
-    internal static MenuItem BlockItem(string label, Action run)
-    {
-        var item = new MenuItem { Header = Ui.Text(label), Style = (Style)Application.Current.FindResource("SoftMenuItem") };
-        item.AutomationName(label);
-        item.Click += (_, _) => run();
-        return item;
-    }
-
     private void SetupBlocks(StackPanel formats)
     {
         editor.Workspace.Changed += WorkspaceChanged;
@@ -159,15 +151,15 @@ internal sealed partial class TextNoteView
     {
         var menu = new ContextMenu { Style = (Style)FindResource("SoftMenu"), PlacementTarget = references,
             Placement = PlacementMode.Top, MaxHeight = 360 };
-        menu.Items.Add(BlockItem("搜索全部便签与内容块", () => Choose("查找")));
-        menu.Items.Add(BlockItem("复制此便签引用", () => editor.CopyLink(new NoteTarget(editor.NoteId).Markdown(caption.Text))));
+        menu.Items.Add(Ui.MenuEntry("搜索全部便签与内容块", "search", () => Choose("查找")));
+        menu.Items.Add(Ui.MenuEntry("复制此便签引用", "link", () => editor.CopyLink(new NoteTarget(editor.NoteId).Markdown(caption.Text))));
         var backlinks = editor.Workspace.Backlinks(editor.NoteId).ToArray();
-        var title = BlockItem($"反向链接 · {backlinks.Length} 处", () => { });
+        var title = Ui.MenuEntry($"反向链接 · {backlinks.Length} 处", "link");
         title.IsEnabled = false;
         menu.Items.Add(title);
         foreach (var item in backlinks)
         {
-            var action = BlockItem(NoteWorkspace.Compact(item.Context + " · " + item.Label), () => editor.Follow(item.Target));
+            var action = Ui.MenuEntry(NoteWorkspace.Compact(item.Context + " · " + item.Label), "open", () => editor.Follow(item.Target));
             action.ToolTip = TextNoteEditor.Preview(item);
             menu.Items.Add(action);
         }
@@ -197,24 +189,24 @@ internal sealed partial class TextNoteView
             Move(block, editor.Model.AtLine(line));
     }
 
-    private IEnumerable<(string Name, Action Run)> Commands(NoteBlock block)
+    private IEnumerable<(string Name, string Icon, Action Run)> Commands(NoteBlock block)
     {
-        yield return ("复制块引用", () => CopyReference(block));
+        yield return ("复制块引用", "link", () => CopyReference(block));
         if (block.Kind == BlockKind.Heading && editor.Model.SectionEnd(block) > block.Last)
-            yield return ("折叠或展开章节", () => editor.ToggleSection(block));
+            yield return ("折叠或展开章节", "chevron", () => editor.ToggleSection(block));
         if (editor.IsReadOnly) yield break;
-        yield return ("复制为新块", () => Duplicate(block));
+        yield return ("复制为新块", "copy", () => Duplicate(block));
         if (block.Length > 0 && editor.Workspace.Search("", false).Any(note => note.Target.Document != editor.NoteId))
-            yield return ("移动到其他便签…", () =>
+            yield return ("移动到其他便签…", "move", () =>
             {
                 movingBlock = block;
                 Choose("移动");
             });
-        if (block.First > 1) yield return ("上移", () => MoveBy(block, -1));
-        if (block.Last < editor.Document.LineCount) yield return ("下移", () => MoveBy(block, 1));
+        if (block.First > 1) yield return ("上移", "up", () => MoveBy(block, -1));
+        if (block.Last < editor.Document.LineCount) yield return ("下移", "down", () => MoveBy(block, 1));
         if (block.First == block.Last && block.Kind is not (BlockKind.Attachment or BlockKind.Code))
-            yield return ("创建关联待办", () => CreateTask(block));
-        yield return ("删除块", () => { editor.Model.Remove(block); FocusEditor(); });
+            yield return ("创建关联待办", "done", () => CreateTask(block));
+        yield return ("删除块", "trash", () => { editor.Model.Remove(block); FocusEditor(); });
     }
 
     private void CopyReference(NoteBlock block)
@@ -471,7 +463,7 @@ internal sealed partial class TextNoteView
         selected = -1;
         actions.Clear();
         choices.Children.Clear();
-        void Add(string title, string context, Action run, bool keepOpen = false)
+        void Add(string title, string context, string icon, Action run, bool keepOpen = false)
         {
             int index = actions.Count;
             void Apply()
@@ -499,7 +491,10 @@ internal sealed partial class TextNoteView
                 sub.TextTrimming = TextTrimming.CharacterEllipsis;
                 stack.Children.Add(sub);
             }
-            button.Content = stack;
+            var symbol = Ui.Glyph(icon);
+            symbol.Margin = new Thickness(2, 0, 9, 0);
+            symbol.VerticalAlignment = VerticalAlignment.Center;
+            button.Content = new DockPanel { Children = { symbol, stack } };
             button.Height = double.NaN;
             button.Padding = new Thickness(9, 5, 9, 5);
             choices.Children.Add(button);
@@ -516,24 +511,39 @@ internal sealed partial class TextNoteView
         {
             if (mode == "命令")
             {
-                foreach (var (name, run) in Commands(editor.CurrentBlock))
+                foreach (var (name, icon, run) in Commands(editor.CurrentBlock))
                     if (name.Contains(query, StringComparison.CurrentCultureIgnoreCase))
-                        Add(name, "当前块", run);
+                        Add(name, "当前块", icon, run);
             }
             foreach (var style in MarkdownEditorCore.Styles.Where(item => item.Name.Contains(query)))
-                Add(style.Name, MarkdownEditorCore.Shortcut(style.Text), () => ApplyBlockStyle(style.Text, queryRange, mode == "插入块"));
+            {
+                var icon = style.Text switch
+                {
+                    ['#', ..] => "heading",
+                    "- " => "bullets",
+                    "1. " => "numbered",
+                    "- [ ] " => "done",
+                    "> " => "quote",
+                    "---\n" => "divider",
+                    MarkdownEditorCore.Fence => "code",
+                    MarkdownEditorCore.Table => "table",
+                    _ => "align-left"
+                };
+                Add(style.Name, MarkdownEditorCore.Shortcut(style.Text), icon,
+                    () => ApplyBlockStyle(style.Text, queryRange, mode == "插入块"));
+            }
             if ("行内公式 LaTeX".Contains(query, StringComparison.OrdinalIgnoreCase))
-                Add("行内公式", "Ctrl+M", () => editor.InsertFormula(false, mode == "插入块" ? queryRange : null));
+                Add("行内公式", "Ctrl+M", "math", () => editor.InsertFormula(false, mode == "插入块" ? queryRange : null));
             if ("公式块 LaTeX".Contains(query, StringComparison.OrdinalIgnoreCase))
-                Add("公式块", "Ctrl+Alt+M", () => editor.InsertFormula(true, mode == "插入块" ? queryRange : null));
-            if (editor.SelectionLength == 0 && "图像".Contains(query)) Add("图像", "", () => { Insert(""); ChooseImage(); });
-            if ("文档引用".Contains(query)) Add("文档引用", "", () => { if (editor.SelectionLength == 0) Insert(""); Choose("文档"); });
-            if ("内容块引用".Contains(query)) Add("内容块引用", "", () => { if (editor.SelectionLength == 0) Insert(""); Choose("内容块"); });
+                Add("公式块", "Ctrl+Alt+M", "math-block", () => editor.InsertFormula(true, mode == "插入块" ? queryRange : null));
+            if (editor.SelectionLength == 0 && "图像".Contains(query)) Add("图像", "", "image", () => { Insert(""); ChooseImage(); });
+            if ("文档引用".Contains(query)) Add("文档引用", "", "link", () => { if (editor.SelectionLength == 0) Insert(""); Choose("文档"); });
+            if ("内容块引用".Contains(query)) Add("内容块引用", "", "blocks", () => { if (editor.SelectionLength == 0) Insert(""); Choose("内容块"); });
         }
         else
         {
             if (mode == "文档" && NoteLink.TryAddress(query, selectedLabel, out var link))
-                Add("插入链接", link.Url, () =>
+                Add("插入链接", link.Url, "link", () =>
                 {
                     if (queryCell == null) Insert(link.Source);
                     else
@@ -548,7 +558,8 @@ internal sealed partial class TextNoteView
                     .Where(item => mode != "移动" || item.Target.Document != editor.NoteId).Take(40);
             foreach (var item in results)
             {
-                Add(item.Label, item.Context, () =>
+                var icon = item.Target.Task ? "done" : item.Target.Block == default ? "file" : "blocks";
+                Add(item.Label, item.Context, icon, () =>
                 {
                     if (mode == "查找") editor.Follow(item.Target);
                     else if (mode == "移动" && movingBlock != null)
@@ -566,7 +577,7 @@ internal sealed partial class TextNoteView
                     else Insert(selectedLabel.Length > 0 ? item.Target.Markdown(selectedLabel, "?fixed") : item.Markdown);
                 });
             }
-            if (mode == "文档") Add("搜索内容块与待办", "", () =>
+            if (mode == "文档") Add("搜索内容块与待办", "", "search", () =>
             {
                 mode = "内容块";
                 RefreshChoices();

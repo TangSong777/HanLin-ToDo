@@ -56,6 +56,8 @@ HanLin-ToDo 是嵌在 Windows 桌面上的 Markdown 待办清单，核心诉求�
 | 块编辑与公式 | `MarkdownEditorCore` 统一行前缀。`TextNoteEditor.Commands` 处理编辑动作和可见字符边界。`NoteBold` 按 `NoteMarkup.Strong` 记录的粗体区间统一切换选区字重，只改标记。表格在 `NoteTableCell.OnCommand` 处理混合字重。回归需覆盖首尾粗体、跨行、反选、原选区再次切换与撤销。`TextNoteEditor.Selection` 负责正文与纸面空白区的预览事件、捕获和选区。表格导航走 `TextNoteEditor.Tables`，活动单元格保留 WPF 编辑上下文。每次变更需验证撤销、输入法、窄窗、整选和重开 |
 | 渲染与兼容 | `NoteFormula` 以等长占位保护 TeX，`NoteMarkup` 记录原文区间，`TextNoteEditor.Math` 用 WpfMath 绘制与编辑。`NoteTex` 为 `\boxed` 取得子式的布局矩形并按主题描边，转换只发生在绘制时。粘贴时要验证带框公式、原始分隔符、表格、代码和图像。以 `TextNoteContentCodec` 的 JSON 正文及块 ID 为准，严禁将占位字符写入文件。源码模式应保留 Markdown、附件与公式分隔符。控件不加载网页脚本或访问远端公式服务 |
 | 正文图片 | `NoteImage` 解码单张 20 MB 以内的图片，超大图的预览长边上限为 4096 像素。`TextNoteView.Content` 将图片最大宽度绑定到正文视口，按比例缩小，保留附件原始字节。直接粘贴的截图随便签保存。拖放、路径和本机 Markdown 图片仍引用原文件，后台读取，失败时显示链接。网络路径和网页图片不自动读取。验收覆盖缩放、重开、源码模式、整选、撤销、断链和复制粘贴 |
+| 图片移动 | `TextNoteEditor.Selection` 从图片按下开始捕获指针，`TextNoteEditor.Images` 按实际渲染对象匹配原文区间。独占块用 `BlockDocument.Move` 携带块 ID，混排图片在一次文档更新内移动。缩略图和落点线只在拖动中绘制。回归时检查边缘滚动、重复图片、表格、公式、代码、折叠章节、取消、撤销、重做和重开 |
+| 菜单图标 | WPF 的操作项统一由 `Ui.MenuEntry` 创建，图标名必填。`Ui.Menus` 处理普通输入框与滚动条，专用菜单保留各自命令。`Menus.xaml` 将图标放左侧，选中勾和快捷键放右侧。托盘与 WPF 共用 `Ui.GlyphGeometry`。新增操作应检查明暗两种主题、窄窗折叠及子菜单 |
 | 编辑与列表性能 | 2.2.1 对单行编辑按解析结果更新受影响的可见行，表格复用文字宽度并同步整列。待办复用内容相同的普通行并重新绑定文件偏移。工作区共享反向链接索引，便签通过原子替换流式保存 JSON |
 | 撤销删除 | 左下角显示小字圆角提示，底色随主题变化，5 秒后自动收起 |
 | 拖动排序 | 三点手柄使用手形光标。拖动时任务预览跟随鼠标，相邻任务平滑让位，拖到清单边缘可滚动 |

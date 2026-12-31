@@ -74,7 +74,7 @@ internal sealed partial class NoteView
                 selectedArchive = category;
                 textNotesExpanded = true;
                 RenderNotes();
-            }, category == selectedArchive));
+            }, category == null ? "file" : "archive", category == selectedArchive));
         }
         Add(null, allEntries.Count(entry => entry.Info.Archive is null));
         foreach (var group in allEntries.Where(e => e.Info.Archive is not null)
@@ -100,13 +100,13 @@ internal sealed partial class NoteView
         if (References == null) return;
         var sources = References.Backlinks(id, task).ToArray();
         if (sources.Length == 0) return;
-        var branch = MenuBranch($"反向链接 · {sources.Length} 处", "search");
+        var branch = Ui.MenuEntry($"反向链接 · {sources.Length} 处", "link");
         foreach (var source in sources)
         {
             var item = Menu(NoteWorkspace.Compact(source.Context + " · " + source.Label), () =>
             {
                 if (References.Navigate?.Invoke(source.Target) != true) ShowNotice("暂时无法定位原文。");
-            });
+            }, "open");
             item.ToolTip = TextNoteEditor.Preview(source);
             branch.Items.Add(item);
         }
@@ -201,7 +201,7 @@ internal sealed partial class NoteView
             var menu = CreateMenu();
             menu.KeyDown += (_, args) => HandleShortcut(args, menu);
             menu.Items.Add(Menu("打开便签", () => TextNoteOpenRequested?.Invoke(id), icon: "file"));
-            menu.Items.Add(Menu("复制便签引用", () => CopyReference(new NoteTarget(id), info.Title), icon: "copy"));
+            menu.Items.Add(Menu("复制便签引用", () => CopyReference(new NoteTarget(id), info.Title), icon: "link"));
             menu.Items.Add(Menu("重命名", () => TextNoteRenameRequested?.Invoke(id), icon: "pencil", gesture: "F2"));
             menu.Items.Add(Menu(info.Archive is null ? "归档到…" : "更改归档…",
                 () => TextNoteArchiveRequested?.Invoke(id), icon: "archive"));

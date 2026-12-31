@@ -345,11 +345,11 @@ internal sealed partial class TextNoteEditor
         }
         if (NoteTarget.TryParse(link.Url, out var reference))
         {
-            var open = TextNoteView.BlockItem("打开原文", () => Follow(reference));
+            var open = Ui.MenuEntry("打开原文", "open", () => Follow(reference));
             var original = Document.GetText(link.Span.Start, link.Span.Length);
-            var copy = TextNoteView.BlockItem("复制引用", () => CopyLink(original));
+            var copy = Ui.MenuEntry("复制引用", "copy", () => CopyLink(original));
             var version = Document.Version;
-            var restore = TextNoteView.BlockItem("恢复动态显示", () =>
+            var restore = Ui.MenuEntry("恢复动态显示", "refresh", () =>
             {
                 if (Document.Version == version)
                     ReplaceLink(link.Span.Start, original, reference.Markdown(Workspace.Resolve(reference)?.Label ?? NoteLink.Label(link)));
@@ -379,15 +379,15 @@ internal sealed partial class TextNoteEditor
     {
         if (TableFor(cell) is not { } table) return;
         int row = table.IndexOf(cell.Line.LineNumber), column = cell.Column;
-        menu.Items.Add(TextNoteView.BlockItem("插入行内公式", () => cell.EditMath()));
-        menu.Items.Add(TextNoteView.BlockItem("插入引用", () =>
+        menu.Items.Add(Ui.MenuEntry("插入行内公式", "math", () => cell.EditMath()));
+        menu.Items.Add(Ui.MenuEntry("插入引用", "link", () =>
         {
             cell.Focus();
             InsertCellReference?.Invoke();
         }));
-        void Add(string label, bool horizontal, int index, bool insert = true)
+        void Add(string label, string icon, bool horizontal, int index, bool insert = true)
         {
-            var item = new MenuItem { Header = Ui.Text(label), Style = (Style)FindResource("SoftMenuItem") };
+            var item = Ui.MenuEntry(label, icon);
             item.Click += (_, _) =>
             {
                 if (IsReadOnly || TableFor(cell) is not { } current) return;
@@ -400,19 +400,24 @@ internal sealed partial class TextNoteEditor
         }
         menu.Items.Add(new Separator { Style = (Style)FindResource("SoftMenuDivider") });
         const ModifierKeys move = ModifierKeys.Shift | ModifierKeys.Alt;
-        var align = new MenuItem { Header = Ui.Text("列对齐"), Style = (Style)FindResource("SoftMenuItem") };
-        foreach (var (title, key) in new[] { ("靠左   Alt+L", Key.L), ("居中   Alt+C", Key.C), ("靠右   Alt+R", Key.R) })
-            align.Items.Add(TextNoteView.BlockItem(title, () => EditTable(cell, key, ModifierKeys.Alt)));
+        var align = Ui.MenuEntry("列对齐", "align-center");
+        foreach (var (title, key, icon) in new[]
+        {
+            ("靠左", Key.L, "align-left"),
+            ("居中", Key.C, "align-center"),
+            ("靠右", Key.R, "align-right")
+        })
+            align.Items.Add(Ui.MenuEntry(title, icon, () => EditTable(cell, key, ModifierKeys.Alt), $"Alt+{key}"));
         menu.Items.Add(align);
-        if (row > 0) menu.Items.Add(TextNoteView.BlockItem("上移行", () => EditTable(cell, Key.Up, move)));
-        if (row < table.Rows - 1) menu.Items.Add(TextNoteView.BlockItem("下移行", () => EditTable(cell, Key.Down, move)));
-        if (column > 0) menu.Items.Add(TextNoteView.BlockItem("左移列", () => EditTable(cell, Key.Left, move)));
-        if (column < table.Columns - 1) menu.Items.Add(TextNoteView.BlockItem("右移列", () => EditTable(cell, Key.Right, move)));
-        if (row > 0) Add("在上方插入行", true, row);
-        Add("在下方插入行", true, row + 1);
-        Add("在左侧插入列", false, column);
-        Add("在右侧插入列", false, column + 1);
-        if (row > 0) Add("删除当前行", true, row, false);
-        if (table.Columns > 1) Add("删除当前列", false, column, false);
+        if (row > 0) menu.Items.Add(Ui.MenuEntry("上移行", "up", () => EditTable(cell, Key.Up, move)));
+        if (row < table.Rows - 1) menu.Items.Add(Ui.MenuEntry("下移行", "down", () => EditTable(cell, Key.Down, move)));
+        if (column > 0) menu.Items.Add(Ui.MenuEntry("左移列", "left", () => EditTable(cell, Key.Left, move)));
+        if (column < table.Columns - 1) menu.Items.Add(Ui.MenuEntry("右移列", "right", () => EditTable(cell, Key.Right, move)));
+        if (row > 0) Add("在上方插入行", "row-above", true, row);
+        Add("在下方插入行", "row-below", true, row + 1);
+        Add("在左侧插入列", "column-left", false, column);
+        Add("在右侧插入列", "column-right", false, column + 1);
+        if (row > 0) Add("删除当前行", "remove-row", true, row, false);
+        if (table.Columns > 1) Add("删除当前列", "remove-column", false, column, false);
     }
 }

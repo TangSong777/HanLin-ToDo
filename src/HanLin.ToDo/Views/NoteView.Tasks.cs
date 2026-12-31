@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Windows;
-using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -44,15 +43,16 @@ internal sealed partial class NoteView
     public event Action<IReadOnlyList<TodoItem>>? BatchDeleteRequested;
     public event Action<string, IReadOnlyList<TodoItem>>? ExportRequested;
 
-    private static readonly string[] FilterViews =
+    private static readonly (string View, string Icon)[] FilterViews =
     [
-        TodoViews.All, TodoViews.Planned, TodoViews.Overdue, TodoViews.Completed
+        (TodoViews.All, "blocks"), (TodoViews.Planned, "calendar"),
+        (TodoViews.Overdue, "clock"), (TodoViews.Completed, "done")
     ];
 
-    private static readonly (TaskSort Mode, string Label)[] SortChoices =
+    private static readonly (TaskSort Mode, string Label, string Icon)[] SortChoices =
     [
-        (TaskSort.Due, "截止日期"), (TaskSort.Title, "任务名称"),
-        (TaskSort.Newest, "最新创建"), (TaskSort.Manual, "手动顺序")
+        (TaskSort.Due, "截止日期", "calendar"), (TaskSort.Title, "任务名称", "align-left"),
+        (TaskSort.Newest, "最新创建", "clock"), (TaskSort.Manual, "手动顺序", "sort")
     ];
 
     private string ActiveView => settings.TaskView;
@@ -365,26 +365,26 @@ internal sealed partial class NoteView
             menu.IsOpen = true;
             return;
         }
-        void AddView(string key) => menu.Items.Add(Menu(TodoViews.Label(key), () =>
+        void AddView(string key, string icon) => menu.Items.Add(Menu(TodoViews.Label(key), () =>
         {
             if (SearchQuery.Length > 0) CloseSearch();
             ViewRequested?.Invoke(key);
-        }, ActiveView == key));
-        foreach (string view in FilterViews)
-            AddView(view);
+        }, icon, ActiveView == key));
+        foreach (var (view, icon) in FilterViews)
+            AddView(view, icon);
         menu.Items.Add(MenuDivider());
-        var sorting = MenuBranch("排序", "dots");
-        foreach (var (kind, label) in SortChoices)
-            sorting.Items.Add(Menu(label, () => SortRequested?.Invoke(kind), settings.Sort == kind));
+        var sorting = Ui.MenuEntry("排序", "sort");
+        foreach (var (kind, label, icon) in SortChoices)
+            sorting.Items.Add(Menu(label, () => SortRequested?.Invoke(kind), icon, settings.Sort == kind));
         menu.Items.Add(sorting);
         if (ActiveView != TodoViews.Trash || SearchQuery.Length > 0)
         {
-            menu.Items.Add(Menu("批量选择", () => { selecting = true; Render(); }));
+            menu.Items.Add(Menu("批量选择", () => { selecting = true; Render(); }, "select"));
             menu.Items.Add(Menu("导出当前视图", () => ExportRequested?.Invoke(
-                SearchQuery.Length > 0 ? "搜索结果" : TodoViews.Label(ActiveView), VisibleTasks())));
+                SearchQuery.Length > 0 ? "搜索结果" : TodoViews.Label(ActiveView), VisibleTasks()), "export"));
         }
         menu.Items.Add(MenuDivider());
-        AddView(TodoViews.Trash);
+        AddView(TodoViews.Trash, "trash");
         menu.IsOpen = true;
     }
 
@@ -394,7 +394,7 @@ internal sealed partial class NoteView
         menu.Items.Add(Menu("编辑待办", () => BeginEdit(item), icon: "pencil", gesture: "F2"));
         if (Guid.TryParse(item.Details.Id, out var id))
         {
-            menu.Items.Add(Menu("复制待办引用", () => CopyReference(new NoteTarget(id, Task: true), item.Title)));
+            menu.Items.Add(Menu("复制待办引用", () => CopyReference(new NoteTarget(id, Task: true), item.Title), "link"));
             AddBacklinks(menu, id, true);
         }
         menu.Items.Add(Menu("复制任务", () => DuplicateRequested?.Invoke(item), icon: "copy", gesture: "Ctrl+D"));
@@ -568,7 +568,7 @@ internal sealed partial class NoteView
 
     private void FillBatchMenu(ContextMenu menu)
     {
-        menu.Items.Add(Menu("选择当前可见的任务", SelectVisibleTasks, gesture: "Ctrl+A"));
+        menu.Items.Add(Menu("选择当前可见的任务", SelectVisibleTasks, "select", gesture: "Ctrl+A"));
         if (selected.Count > 0)
         {
             var targets = selected.ToArray();
@@ -577,9 +577,9 @@ internal sealed partial class NoteView
                 ApplySearch();
                 if (selecting && selected.SetEquals(targets))
                     BatchDeleteRequested?.Invoke(targets);
-            }));
+            }, "trash"));
         }
-        menu.Items.Add(Menu("结束选择", EndSelection));
+        menu.Items.Add(Menu("结束选择", EndSelection, "close"));
     }
 
     private string TaskSummary(TodoItem item)
@@ -625,28 +625,11 @@ internal sealed partial class NoteView
 
     private static Separator MenuDivider() => new() { Style = (Style)Application.Current.FindResource("SoftMenuDivider") };
 
-    private static MenuItem MenuBranch(string label, string? icon)
+    private static MenuItem Menu(string label, Action action, string icon, bool check = false, string gesture = "")
     {
-        var header = Ui.Text(label);
-        header.TextTrimming = TextTrimming.CharacterEllipsis;
-        var item = new MenuItem { Header = header, Style = (Style)Application.Current.FindResource("SoftMenuItem") };
-        item.AutomationName(label);
-        if (icon is not null) item.Icon = Ui.Glyph(icon);
-        return item;
-    }
-
-    private static MenuItem Menu(string label, Action action, bool check = false, string? icon = null,
-        string gesture = "")
-    {
-        var item = MenuBranch(label, icon);
+        var item = Ui.MenuEntry(label, icon, action, gesture);
         item.IsCheckable = check;
         item.IsChecked = check;
-        if (gesture.Length > 0)
-        {
-            item.InputGestureText = gesture;
-            AutomationProperties.SetAcceleratorKey(item, gesture);
-        }
-        item.Click += (_, _) => action();
         return item;
     }
 }

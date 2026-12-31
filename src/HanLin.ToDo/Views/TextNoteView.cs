@@ -204,7 +204,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
     {
         caption.AutomationName("便签标题");
         RefreshCaptionTip();
-        AddThemeItems(SetupEditMenu(caption), separate: true);
+        AddThemeItems(Ui.SetupEditMenu(caption), separate: true);
         caption.PreviewMouseLeftButtonDown += (_, args) =>
         {
             if (args.ClickCount == 2 && !IsTitleEditing)
@@ -213,7 +213,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
                 BeginTitleEdit();
             }
         };
-        var titleMenu = SetupEditMenu(titleInput);
+        var titleMenu = Ui.SetupEditMenu(titleInput);
         titleMenu.Closed += (_, _) => QueueTitleCommit();
         titleInput.IsKeyboardFocusWithinChanged += (_, args) =>
         {
@@ -349,45 +349,5 @@ internal sealed partial class TextNoteView : DesktopNoteView
             button.SetResourceReference(Control.BackgroundProperty, "TintBrush");
         else
             button.Background = Brushes.Transparent;
-    }
-
-    internal static ContextMenu SetupEditMenu(Control target)
-    {
-        var menu = new ContextMenu { Style = (Style)Application.Current.FindResource("SoftMenu") };
-        void Add(string label, RoutedCommand command, string? icon = null)
-        {
-            var item = new MenuItem
-            {
-                Header = Ui.Text(label),
-                Style = (Style)Application.Current.FindResource("SoftMenuItem"),
-                Command = command,
-                CommandTarget = target,
-                Icon = icon is null ? null : Ui.Glyph(icon)
-            };
-            item.AutomationName(label);
-            menu.Items.Add(item);
-        }
-        if (target is not TextBoxBase { IsReadOnly: true })
-        {
-            Add("撤销", ApplicationCommands.Undo);
-            Add("重做", ApplicationCommands.Redo);
-            menu.Items.Add(new Separator { Style = (Style)Application.Current.FindResource("SoftMenuDivider") });
-            Add("剪切", ApplicationCommands.Cut);
-        }
-        Add("复制", ApplicationCommands.Copy, "copy");
-        if (target is not TextBoxBase { IsReadOnly: true })
-            Add("粘贴", ApplicationCommands.Paste);
-        Add("全选", ApplicationCommands.SelectAll);
-        target.ContextMenu = menu;
-        target.ContextMenuOpening += (_, args) =>
-        {
-            if (args.Handled || menu.IsOpen)
-                return;
-            args.Handled = true;
-            menu.PlacementTarget = target;
-            menu.Placement = args.CursorLeft < 0 ? PlacementMode.Bottom : PlacementMode.MousePoint;
-            menu.IsOpen = true;
-        };
-        return menu;
     }
 }

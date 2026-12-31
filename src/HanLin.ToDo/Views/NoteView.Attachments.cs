@@ -68,13 +68,13 @@ internal sealed partial class NoteView
             menu.Items.Add(BuildAttachmentEntry(item, file, menu));
         if (files.Length > 0)
         {
-            menu.Items.Add(Menu("在文件夹中显示", () => RevealAttachments(files), icon: "search"));
-            var filesMenu = MenuBranch("文件操作", "dots");
+            menu.Items.Add(Menu("在文件夹中显示", () => RevealAttachments(files), icon: "folder"));
+            var filesMenu = Ui.MenuEntry("文件操作", "file");
             filesMenu.Items.Add(Menu("复制文件路径", () => CopyAttachmentPaths(files), icon: "copy"));
             filesMenu.Items.Add(Menu("重新定位…", () => RelocateAttachment(item), icon: "pencil"));
             menu.Items.Add(filesMenu);
         }
-        menu.Items.Add(Menu("添加附件…", () => BrowseAttachments(item), icon: "plus"));
+        menu.Items.Add(Menu("添加附件…", () => BrowseAttachments(item), icon: "paperclip"));
         if (files.Length == 0)
             return;
         var remove = Menu("移除全部附件…", () => RemoveAttachments(item), icon: "trash");
@@ -89,8 +89,8 @@ internal sealed partial class NoteView
         bool exists = File.Exists(path);
         string name = file.Name;
 
-        var label = Ui.Text(name, 13);
-        label.TextTrimming = TextTrimming.CharacterEllipsis;
+        var entry = Ui.MenuEntry(name, NoteImage.Supports(name) ? "image" : "file");
+        var label = (TextBlock)entry.Header;
         label.ToolTip = name + "\n右键或按 F2 重命名";
         if (!exists)
             label.SetResourceReference(TextBlock.ForegroundProperty, "OverdueBrush");
@@ -121,13 +121,7 @@ internal sealed partial class NoteView
         closeIcon.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "OverdueBrush");
         AutomationProperties.SetName(close, "移除附件 " + name);
 
-        MenuItem entry = new()
-        {
-            Header = label,
-            Icon = Ui.Glyph("file"),
-            Tag = close,
-            Style = (Style)Application.Current.FindResource("SoftMenuItem")
-        };
+        entry.Tag = close;
         if (!exists && entry.Icon is System.Windows.Shapes.Path missing)
             missing.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "OverdueBrush");
         entry.Click += (_, _) =>
@@ -157,7 +151,6 @@ internal sealed partial class NoteView
             args.Handled = true;
             RequestRename();
         };
-        AutomationProperties.SetName(entry, name);
         return entry;
     }
 

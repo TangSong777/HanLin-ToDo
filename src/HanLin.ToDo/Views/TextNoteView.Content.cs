@@ -132,18 +132,11 @@ internal sealed partial class TextNoteView
     private ContextMenu CreateAttachmentMenu(TextNotePart part, Action<string?> edit)
     {
         var menu = new ContextMenu { Style = (Style)Application.Current.FindResource("SoftMenu") };
-        MenuItem Item(string label, Action action)
-        {
-            var item = new MenuItem { Header = Ui.Text(label), Style = (Style)Application.Current.FindResource("SoftMenuItem") };
-            item.AutomationName(label);
-            item.Click += (_, _) => action();
-            return item;
-        }
-        menu.Items.Add(Item("用默认应用打开", () => OpenPart(part)));
+        menu.Items.Add(Ui.MenuEntry("用默认应用打开", "open", () => OpenPart(part)));
         if (part.Path is { } path)
         {
-            menu.Items.Add(Item("打开所在文件夹", () => OpenContainingFolder(path)));
-            menu.Items.Add(Item("复制文件路径", () =>
+            menu.Items.Add(Ui.MenuEntry("打开所在文件夹", "folder", () => OpenContainingFolder(path)));
+            menu.Items.Add(Ui.MenuEntry("复制文件路径", "copy", () =>
             {
                 try { Clipboard.SetText(path); }
                 catch (System.Runtime.InteropServices.ExternalException) { ShowNotice("剪贴板正忙"); }
@@ -154,7 +147,9 @@ internal sealed partial class TextNoteView
         {
             if (part.Image == null)
                 menu.Items.Add(LinkEditItem(part.Text, edit));
-            menu.Items.Add(Item(part.Image == null ? "移除快捷方式" : "移除图像", () => edit(null)));
+            menu.Items.Add(part.Image == null
+                ? Ui.MenuEntry("移除快捷方式", "unlink", () => edit(null))
+                : Ui.MenuEntry("移除图像", "trash", () => edit(null)));
         }
         return menu;
     }
@@ -162,8 +157,7 @@ internal sealed partial class TextNoteView
     private static MenuItem LinkEditItem(string label, Action<string> edit)
     {
         const string title = "编辑显示文字";
-        var item = new MenuItem { Header = Ui.Text(title), Style = (Style)Application.Current.FindResource("SoftMenuItem") };
-        item.AutomationName(title);
+        var item = Ui.MenuEntry(title, "pencil");
         item.Click += (_, _) =>
         {
             if (ConfirmDialog.EditLinkLabel(label) is { } value) edit(value);

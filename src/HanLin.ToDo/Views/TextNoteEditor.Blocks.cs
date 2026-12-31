@@ -165,19 +165,19 @@ internal sealed partial class TextNoteEditor
             {
                 if (version == Document.Version) ReplaceLink(start, source, replacement);
             }
-            void Add(string title, Action action) => menu.Items.Add(TextNoteView.BlockItem(title, action));
-            Add("打开原文", () => Follow(target));
-            Add("复制引用", () => CopyLink(source));
+            void Add(string title, string icon, Action action) => menu.Items.Add(Ui.MenuEntry(title, icon, action));
+            Add("打开原文", "open", () => Follow(target));
+            Add("复制引用", "copy", () => CopyLink(source));
             if (!IsReadOnly)
             {
-                Add("编辑显示文字", () =>
+                Add("编辑显示文字", "pencil", () =>
                 {
                     if (ConfirmDialog.EditLinkLabel(label) is { } name) Replace(target.Markdown(name, "?fixed"));
                 });
-                Add("恢复动态显示", () => Replace(target.Markdown(result?.Label ?? fallback)));
-                if (!embed) Add("嵌入原文", () => Replace(target.Markdown(label, "?embed")));
-                Add("取消引用并保留文字", () => Replace(label));
-                Add("移除引用", () => Replace(""));
+                Add("恢复动态显示", "refresh", () => Replace(target.Markdown(result?.Label ?? fallback)));
+                if (!embed) Add("嵌入原文", "embed", () => Replace(target.Markdown(label, "?embed")));
+                Add("取消引用并保留文字", "unlink", () => Replace(label));
+                Add("移除引用", "trash", () => Replace(""));
             }
             menu.IsOpen = true;
         };

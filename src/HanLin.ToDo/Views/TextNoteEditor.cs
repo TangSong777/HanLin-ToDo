@@ -73,6 +73,7 @@ internal sealed partial class TextNoteEditor : TextEditor
         get;
         set
         {
+            EndImageDrag();
             blockSelection = null;
             ResizingRows.Clear();
             activeRow = null;

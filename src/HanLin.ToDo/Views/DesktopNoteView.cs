@@ -122,17 +122,15 @@ internal abstract class DesktopNoteView : Border
     {
         if (separate)
             menu.Items.Add(new Separator { Style = (Style)Application.Current.FindResource("SoftMenuDivider") });
-        foreach (var (mode, label) in new (NoteColorMode, string)[]
+        foreach (var (mode, label, icon) in new[]
         {
-            (NoteColorMode.System, "与系统保持一致"), (NoteColorMode.Light, "明亮"), (NoteColorMode.Dark, "暗黑")
+            (NoteColorMode.System, "与系统保持一致", "system"),
+            (NoteColorMode.Light, "明亮", "sun"),
+            (NoteColorMode.Dark, "暗黑", "moon")
         })
         {
-            var item = new MenuItem
-            {
-                Header = label,
-                IsCheckable = true,
-                Style = (Style)Application.Current.FindResource("SoftMenuItem")
-            };
+            var item = Ui.MenuEntry(label, icon);
+            item.IsCheckable = true;
             menu.Opened += (_, _) => item.IsChecked = Ui.ColorMode == mode;
             item.Click += (_, _) => ColorModeRequested?.Invoke(mode);
             menu.Items.Add(item);
@@ -225,12 +223,9 @@ internal abstract class DesktopNoteView : Border
             foreach (Button action in actions.Children)
             {
                 if (action.Visibility != Visibility.Visible) continue;
-                var item = new MenuItem
-                {
-                    Header = action.ToolTip,
-                    IsEnabled = action.IsEnabled,
-                    Style = (Style)Application.Current.FindResource("SoftMenuItem")
-                };
+                var icon = (action.Content as FrameworkElement)?.Tag as string;
+                var item = Ui.MenuEntry(action.ToolTip?.ToString() ?? "", icon ?? "dots");
+                item.IsEnabled = action.IsEnabled;
                 item.Click += (_, _) => action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, action));
                 menu.Items.Add(item);
             }

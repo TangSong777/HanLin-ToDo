@@ -257,7 +257,7 @@ internal sealed class NoteTableCell : RichTextBox
     private void PrepareMenu()
     {
         if (ContextMenu != null) return;
-        var menu = TextNoteView.SetupEditMenu(this);
+        var menu = Ui.SetupEditMenu(this);
         if (!IsReadOnly) owner.AddTableActions(this, menu);
     }
 

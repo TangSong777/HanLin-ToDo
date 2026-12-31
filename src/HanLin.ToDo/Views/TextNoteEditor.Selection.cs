@@ -23,15 +23,41 @@ internal sealed partial class TextNoteEditor
     private void SetupSelection()
     {
         TextArea.SelectionChanged += (_, _) => blockSelection = null;
-        Document.Changing += (_, _) => blockSelection = null;
+        Document.Changing += (_, _) =>
+        {
+            blockSelection = null;
+            EndImageDrag();
+        };
+        Unloaded += (_, _) => EndImageDrag();
+        LostKeyboardFocus += (_, _) => EndImageDrag();
+        TextArea.LostMouseCapture += (_, _) =>
+        {
+            if (TextArea.IsMouseCaptured) return;
+            EndImageDrag();
+            if (press is { Below: true }) ResetPress();
+        };
+        TextArea.QueryCursor += (_, args) =>
+        {
+            if (imageDrag == null) return;
+            args.Cursor = imageDrag.Layer == null ? Cursors.Hand : Cursors.SizeAll;
+            args.Handled = true;
+        };
+        PreviewKeyDown += (_, args) =>
+        {
+            if (args.Key != Key.Escape || imageDrag == null) return;
+            EndImageDrag();
+            args.Handled = true;
+        };
+        PreviewMouseRightButtonDown += (_, _) => EndImageDrag();
         PreviewMouseLeftButtonDown += (_, args) =>
         {
             blockSelection = null;
+            EndImageDrag();
             ResetPress();
             if (NoteTableCell.From(args.OriginalSource) != null) return;
             var point = args.GetPosition(TextArea.TextView);
             if (!new Rect(TextArea.TextView.RenderSize).Contains(point)) return;
-            if (BeginBottomPress(args)) return;
+            if (BeginImagePress(args, point) || BeginBottomPress(args)) return;
             if (args.ClickCount != 1 || Keyboard.Modifiers != ModifierKeys.None) return;
             press = (point, false, ObjectAt(point));
             if (args.OriginalSource is not System.Windows.Controls.Image { Tag: TextNotePart } &&
@@ -46,11 +72,21 @@ internal sealed partial class TextNoteEditor
         }), handledEventsToo: true);
         PreviewMouseMove += (_, args) =>
         {
-            if (args.LeftButton == MouseButtonState.Pressed && UpdateDrag(args))
+            if (imageDrag is { } drag)
+            {
+                ShowImageTarget(drag, args.GetPosition(TextArea.TextView));
                 args.Handled = true;
+            }
+            else if (args.LeftButton == MouseButtonState.Pressed && UpdateDrag(args)) args.Handled = true;
         };
         PreviewMouseLeftButtonUp += (_, args) =>
         {
+            if (imageDrag != null)
+            {
+                EndImageDrag(args.GetPosition(TextArea.TextView));
+                args.Handled = true;
+                return;
+            }
             if (press is { Below: true })
             {
                 UpdateDrag(args);
@@ -87,10 +123,6 @@ internal sealed partial class TextNoteEditor
         paper.PreviewMouseLeftButtonDown += (_, args) =>
         {
             if (ReferenceEquals(args.OriginalSource, paper)) BeginBottomPress(args);
-        };
-        TextArea.LostMouseCapture += (_, _) =>
-        {
-            if (press is { Below: true } && !TextArea.IsMouseCaptured) ResetPress();
         };
     }
 

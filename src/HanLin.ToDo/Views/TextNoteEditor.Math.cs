@@ -123,8 +123,8 @@ internal sealed partial class TextNoteEditor
             args.Handled = true;
             var menu = box.ContextMenu;
             menu.Items.Clear();
-            if (!IsReadOnly) menu.Items.Add(TextNoteView.BlockItem("编辑公式", Edit));
-            menu.Items.Add(TextNoteView.BlockItem("复制 LaTeX 源码", () =>
+            if (!IsReadOnly) menu.Items.Add(Ui.MenuEntry("编辑公式", "pencil", Edit));
+            menu.Items.Add(Ui.MenuEntry("复制 LaTeX 源码", "copy", () =>
             {
                 try { Clipboard.SetText(formula.Raw); }
                 catch (ExternalException) { report("剪贴板正忙"); }
@@ -234,7 +234,6 @@ internal sealed partial class TextNoteEditor
         input.MinLines = display ? 3 : 1;
         input.MaxLines = 7;
         input.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-        TextNoteView.SetupEditMenu(input);
         var preview = new Border { MinHeight = 40, MaxHeight = 152, Padding = new Thickness(5),
             Margin = new Thickness(0, 7, 0, 8), CornerRadius = new CornerRadius(5) };
         preview.SetResourceReference(Border.BackgroundProperty, "NoteInlineBrush");
