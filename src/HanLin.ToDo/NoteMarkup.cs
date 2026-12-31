@@ -19,8 +19,19 @@ internal sealed class NoteMarkup
     private static MarkdownPipeline CreatePipeline()
     {
         var builder = new MarkdownPipelineBuilder().UsePreciseSourceLocation().UseEmphasisExtras().UsePipeTables();
+        builder.BlockParsers.Replace<HeadingBlockParser>(new NoteHeadingParser());
         builder.BlockParsers.Replace<ParagraphBlockParser>(new NoteParagraphParser());
         return builder.Build();
+    }
+
+    // Markdig accepts a run of hashes alone as an empty heading. Keep it editable
+    // as paragraph text until the same space required by the editor commands.
+    private sealed class NoteHeadingParser : HeadingBlockParser
+    {
+        public override BlockState TryOpen(BlockProcessor processor) =>
+            MarkdownEditorCore.Prefix.IsMatch(processor.Line.AsSpan())
+                ? base.TryOpen(processor)
+                : BlockState.None;
     }
 
     // A plain paragraph typed immediately after a pipe table belongs to the next block.

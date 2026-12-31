@@ -9,7 +9,7 @@ namespace HanLin.ToDo;
 internal static class MarkdownEditorCore
 {
     internal static readonly Regex Prefix = new(
-        @"^(?<indent>[ \t]*)(?<marker>#{1,6}|>|(?<list>[-*+]|(?<number>[0-9]{1,9})[.)]))[ \t]+(?(list)(?:(?<task>\[[ xX]\])[ \t]+)?)",
+        @"^(?<indent>[ \t]*)(?<marker>#{1,6}(?= )|>|(?<list>[-*+]|(?<number>[0-9]{1,9})[.)]))[ \t]+(?(list)(?:(?<task>\[[ xX]\])[ \t]+)?)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     internal static string NextListPrefix(Match match)
