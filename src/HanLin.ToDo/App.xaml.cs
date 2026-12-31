@@ -37,17 +37,15 @@ public partial class App : Application
     private CaptureWindow? capture;
     private SettingsWindow? settingsWindow;
     private Forms.NotifyIcon? tray;
+    private bool? requestedVisibility;
     private TrayMenu? trayMenu;
     private Drawing.Icon? trayIcon;
     private Forms.ToolStripMenuItem? visibleMenu;
     private HwndSource? hotkey;
-    private EventWaitHandle? launchSignal;
-    private RegisteredWaitHandle? launchWait;
     private EventWaitHandle? settingsSignal;
     private RegisteredWaitHandle? settingsWait;
     private Mutex? instance;
     private bool ownsInstance;
-    private bool windowsVisible = true;
     private DisplayLayout displayLayout = null!;
     private DispatcherTimer? displayTimer;
     private volatile bool displayChangePending;
@@ -73,12 +71,12 @@ public partial class App : Application
             string identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(directory.ToUpperInvariant())))[..16];
             string exclusiveName = @"Local\HanLinToDo-" + identity;
             bool openSettings = e.Args.Contains("--settings", StringComparer.Ordinal);
-            launchSignal = new EventWaitHandle(false, EventResetMode.AutoReset, exclusiveName + "-show");
             settingsSignal = new EventWaitHandle(false, EventResetMode.AutoReset, exclusiveName + "-settings");
             instance = new Mutex(true, exclusiveName, out ownsInstance);
             if (!ownsInstance)
             {
-                (openSettings ? settingsSignal : launchSignal).Set();
+                if (openSettings)
+                    settingsSignal.Set();
                 Shutdown();
                 return;
             }
@@ -165,14 +163,11 @@ public partial class App : Application
                     if (TryExit())
                         return;
                 }
-                ReloadTasks();
                 DeliverReminders();
                 note.RefreshTime();
             }, Dispatcher);
-
-            launchWait = ThreadPool.RegisterWaitForSingleObject(launchSignal,
-                (_, _) => Dispatcher.BeginInvoke(new Action(() => SetWindowsVisible(true))),
-                null, Timeout.Infinite, executeOnlyOnce: false);
+            reloadTimer = new DispatcherTimer(TimeSpan.FromMinutes(1), DispatcherPriority.Background,
+                (_, _) => VerifyTaskDirectory(), Dispatcher);
             settingsWait = ThreadPool.RegisterWaitForSingleObject(settingsSignal,
                 (_, _) => Dispatcher.BeginInvoke(new Action(ShowSettings)),
                 null, Timeout.Infinite, executeOnlyOnce: false);
@@ -234,6 +229,7 @@ public partial class App : Application
                 warning ??= "工作目录已读取。迁移状态无法保存。";
             }
         }
+        ConfigureTaskWatcher();
         return warning;
     }
 
@@ -268,7 +264,12 @@ public partial class App : Application
                     switch (wParam.ToInt32())
                     {
                         case HotkeyId:
-                            ShowCapture();
+                            // Ctrl+Alt+T is SiYuan's row-up shortcut inside a
+                            // table. The global quick entry remains available elsewhere.
+                            if (System.Windows.Input.Keyboard.FocusedElement is not NoteTableCell cell ||
+                                PresentationSource.FromVisual(cell) is not HwndSource window ||
+                                Native.GetForegroundWindow() != window.Handle || !cell.MoveRowUp())
+                                ShowCapture();
                             handled = true;
                             break;
                         case TextNoteHotkeyId:
@@ -280,7 +281,7 @@ public partial class App : Application
                 else if (taskbarCreated != 0 && message == taskbarCreated)
                 {
                     // Reconnect a visible note when Explorer recreates the desktop and taskbar.
-                    Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(RefreshDesktop));
+                    Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => RefreshDesktop(reconnect: true)));
                 }
                 return IntPtr.Zero;
             }
@@ -302,7 +303,7 @@ public partial class App : Application
         trayMenu.AddAction("新建待办", "plus", ShowCapture, "Ctrl+Alt+T");
         newTextNoteMenu = trayMenu.AddAction("新建文本便签", "file", NewTextNote, TextNoteShortcut);
         trayMenu.AddAction("重新打开所有未归档便签", "eye", RestoreTextNotes);
-        visibleMenu = trayMenu.AddAction("隐藏所有窗口", "eye-off", ToggleWindows);
+        visibleMenu = trayMenu.AddAction(VisibilityAction, VisibilityIcon, ToggleWindows);
         trayMenu.AddAction("设置…", "settings", ShowSettings);
         trayMenu.Items.Add(new Forms.ToolStripSeparator());
         trayMenu.AddAction("退出 HanLin-ToDo", "exit", () => TryExit());
@@ -322,15 +323,14 @@ public partial class App : Application
 
     private void ShowCapture()
     {
-        RestoreWindowsIfHidden();
+        ApplyRequestedVisibility();
         if (capture is null)
         {
             capture = new CaptureWindow(preferences.Theme, AddTask, Path.GetDirectoryName(tasks.Path) ?? "");
             capture.Closed += (_, _) => capture = null;
-            capture.Show();
-            capture.FocusEditor();
-            return;
         }
+        if (!capture.IsVisible)
+            capture.Show();
         capture.FocusEditor();
     }
 
@@ -408,7 +408,7 @@ public partial class App : Application
     private void DeliverReminders()
     {
         var now = DateTime.Now;
-        if (!windowsVisible || current.NextReminder is not { } reminder || reminder > now)
+        if (!preferences.WindowsVisible || current.NextReminder is not { } reminder || reminder > now)
             return;
         try
         {
@@ -432,7 +432,7 @@ public partial class App : Application
 
     private void ShowSettings(Forms.Screen screen)
     {
-        RestoreWindowsIfHidden();
+        ApplyRequestedVisibility();
         if (settingsWindow is null)
         {
             try
@@ -440,26 +440,28 @@ public partial class App : Application
                 settingsWindow = new SettingsWindow(preferences, startup.Command is not null,
                     Path.GetDirectoryName(tasks.Path)!, taskLocation.CanChoose ? taskLocation.DefaultDirectory : null,
                     OpenTaskFile, OpenDataFolder, ApplySettings, CleanUnusedAttachments, screen);
-                settingsWindow.LineGapChanged += PreviewLineGap;
+                settingsWindow.SpacingChanged += PreviewSpacing;
                 settingsWindow.Closed += (_, _) =>
                 {
                     settingsWindow = null;
-                    PreviewLineGap(null);
+                    PreviewSpacing(null);
                 };
                 settingsWindow.Show();
             }
             catch (Exception ex) when (IsExpected(ex))
             {
-                note.ShowNotice("无法读取启动设置。");
+                ShowTrayNotice("无法读取启动设置。");
             }
         }
+        else if (!settingsWindow.IsVisible)
+            settingsWindow.Show();
         settingsWindow?.Activate();
     }
 
-    private void PreviewLineGap(int? gap)
+    private void PreviewSpacing(NoteSpacing? spacing)
     {
         foreach (var textNote in textNotes.Values)
-            textNote.EditorView.PreviewLineGap(preferences.Theme, gap);
+            textNote.EditorView.PreviewSpacing(preferences.Theme, spacing);
     }
 
     private string? ApplySettings(NotePreferences draft, bool startWithWindows, string requestedDirectory)
@@ -540,6 +542,7 @@ public partial class App : Application
                     note.EndSelection();
                 }
                 note.Workspace = Path.GetDirectoryName(tasks.Path)!;
+                ConfigureTaskWatcher();
                 RefreshTasks();
             }
             return null;
@@ -700,13 +703,12 @@ public partial class App : Application
         }
     }
 
-    private void ReloadTasks()
+    private void ReloadTasks(bool verifyArchive = true)
     {
         const string readError = "无法读取 todo.md，请检查工作目录、文件权限及编码。";
         try
         {
-            if (tasks.Reload(current) is not { } next)
-                return;
+            var next = tasks.Reload(current, verifyArchive);
             if (!ReferenceEquals(next, current))
             {
                 current = next;
@@ -747,20 +749,50 @@ public partial class App : Application
         }
     }
 
-    private void ToggleWindows() => SetWindowsVisible(!windowsVisible);
+    private string VisibilityAction => preferences.WindowsVisible ? "隐藏所有窗口" : "显示所有窗口";
+    private string VisibilityIcon => preferences.WindowsVisible ? "eye-off" : "eye";
 
-    private void RestoreWindowsIfHidden()
+    private void ShowTrayNotice(string message)
     {
-        if (!windowsVisible)
-            SetWindowsVisible(true);
+        if (preferences.WindowsVisible)
+            note.ShowNotice(message);
+        else
+            tray?.ShowBalloonTip(3000, "寒淋待办", message, Forms.ToolTipIcon.Info);
     }
 
-    private void SetWindowsVisible(bool visible)
+    private void ToggleWindows()
     {
-        windowsVisible = visible;
-        // Keep draft editors alive. Modal dialogs must retain their own lifetime.
-        foreach (var window in Windows.Cast<Window>().Where(w => w is CaptureWindow or SettingsWindow).ToArray())
+        // Let pending shell clicks drain before applying the group's final visibility.
+        // Explicit commands flush this request first to preserve their order.
+        if (requestedVisibility is null)
+            Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(ApplyRequestedVisibility));
+        requestedVisibility = !(requestedVisibility ?? preferences.WindowsVisible);
+    }
+
+    private void ApplyRequestedVisibility()
+    {
+        if (requestedVisibility is not { } visible)
+            return;
+        requestedVisibility = null;
+        if (preferences.WindowsVisible != visible)
         {
+            preferences = preferences with { WindowsVisible = visible };
+            try
+            {
+                storage.Save(preferences);
+            }
+            catch (Exception ex) when (IsExpected(ex))
+            {
+                LogError("WindowVisibility", ex);
+                ShowTrayNotice("窗口已切换，但暂时无法保存显示状态。");
+            }
+        }
+
+        // Keep draft editors alive. Modal dialogs must retain their own lifetime.
+        foreach (var window in Windows.OfType<TrayWindow>().ToArray())
+        {
+            if (window.IsVisible == visible)
+                continue;
             if (visible)
                 window.Show();
             else
@@ -768,19 +800,20 @@ public partial class App : Application
         }
         if (visibleMenu is not null)
         {
-            visibleMenu.Tag = visible ? "eye-off" : "eye";
-            visibleMenu.Text = visible ? "隐藏所有窗口" : "显示所有窗口";
+            visibleMenu.Tag = VisibilityIcon;
+            visibleMenu.Text = VisibilityAction;
         }
         RefreshDesktop();
     }
 
-    private void RefreshDesktop()
+    private void RefreshDesktop(bool reconnect = false)
     {
         try
         {
-            desktop?.SetVisible(windowsVisible);
+            desktop?.SetVisible(preferences.WindowsVisible);
+            // Explorer can restart while a single note is open over a hidden group.
             foreach (var textNote in textNotes.Values)
-                textNote.RefreshDesktop(windowsVisible);
+                textNote.RefreshDesktop(reconnect ? textNote.Surface.VisibilityRequested : preferences.WindowsVisible);
         }
         catch (Exception ex) when (ex is InvalidOperationException or ExternalException)
         {
@@ -791,10 +824,12 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         timer?.Stop();
+        reloadTimer?.Stop();
+        taskWatcher?.Dispose();
+        archiveWatcher?.Dispose();
         displayTimer?.Stop();
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
-        launchWait?.Unregister(null);
         settingsWait?.Unregister(null);
         if (hotkey is { IsDisposed: false })
         {
@@ -818,7 +853,6 @@ public partial class App : Application
         if (ownsInstance)
             instance?.ReleaseMutex();
         instance?.Dispose();
-        launchSignal?.Dispose();
         settingsSignal?.Dispose();
         base.OnExit(e);
     }

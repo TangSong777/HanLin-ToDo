@@ -10,11 +10,12 @@ namespace HanLin.ToDo;
 
 internal sealed partial class TaskFile
 {
-    private const string ArchiveFileName = "已完成.md";
+    internal const string ArchiveFileName = "已完成.md";
+    internal const string JournalFileName = ".待办归档事务.json";
     private string Workspace => IOPath.GetDirectoryName(Path)!;
-    private string ArchiveDirectory => IOPath.Combine(Workspace, AttachmentStore.ArchiveFolderName);
+    internal string ArchiveDirectory => IOPath.Combine(Workspace, AttachmentStore.ArchiveFolderName);
     private string ArchivePath => IOPath.Combine(ArchiveDirectory, ArchiveFileName);
-    private string JournalPath => IOPath.Combine(ArchiveDirectory, ".待办归档事务.json");
+    private string JournalPath => IOPath.Combine(ArchiveDirectory, JournalFileName);
     private string? cachedArchive;
     private (DateTime Stamp, long Length)? cachedArchiveStamp;
     private int archiveReads;
@@ -74,11 +75,14 @@ internal sealed partial class TaskFile
         using var fileLock = LockWorkspace();
         RecoverPendingWrite();
         var files = ReadFiles();
-        if (MarkdownTask().Matches(files.Active).Any(match => match.Groups["mark"].ValueSpan[0] != ' ' && ParseItem(match) is not null) ||
-            MarkdownTask().Matches(files.Archived).Any(match => match.Groups["mark"].ValueSpan[0] == ' ' && ParseItem(match) is not null))
-            return SavePartition(files, files.Combined);
         string text = files.Combined;
-        return known?.Text == text ? known : Parse(text);
+        var snapshot = known?.Text == text ? known : Parse(text);
+        // The optional separator in Combined contains no tasks. A task's start
+        // offset tells us which file it came from without matching both files again.
+        foreach (var item in snapshot.Items)
+            if (item.Done != (item.Offset >= files.Active.Length))
+                return SavePartition(files, text);
+        return snapshot;
     }
 
     public void SeedFrom(string source)
@@ -115,13 +119,17 @@ internal sealed partial class TaskFile
         if (before == after)
             return Parse(after.Combined);
 
+        bool needsJournal = before.Archived != after.Archived || moves.Count != 0;
         void CheckUnchanged()
         {
+            // Verify actual archive bytes before publishing a recovery journal.
+            // A same-size replacement can arrive before the watcher is dispatched.
+            if (needsJournal) InvalidateArchiveCache();
             if (ReadFiles() != before)
                 throw new IOException("任务文件刚刚被外部编辑，请重试。");
         }
 
-        if (before.Archived == after.Archived && moves.Count == 0)
+        if (!needsJournal)
         {
             TaskBackups.Keep(Path);
             AtomicFile.Write(Path, after.Active, CheckUnchanged);
@@ -212,6 +220,7 @@ internal sealed partial class TaskFile
             return;
         var transaction = Deserialize<ArchiveWrite>(pending)
             ?? throw new IOException("无法读取待办归档事务。");
+        InvalidateArchiveCache();
         ApplyArchiveWrite(transaction);
     }
 

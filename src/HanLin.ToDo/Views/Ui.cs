@@ -4,15 +4,17 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using HanLin.Base;
 
 namespace HanLin.ToDo;
 
-internal static class Ui
+internal static partial class Ui
 {
-    public const int FastMotion = 130;
+    public const int FastMotion = Metrics.MotionFast;
     private static readonly Lazy<FontFamily?> YueHei = new(() => Fonts.SystemFontFamilies.FirstOrDefault(family =>
         (family.Source is "MF YueHei (Noncommercial)" or "造字工房悦黑（非商用）") &&
         new Typeface(family, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal)
@@ -22,6 +24,12 @@ internal static class Ui
 
     static Ui()
     {
+        // Include editable combo boxes and lazily created inputs. Custom row
+        // and document menus already have a ContextMenu and take precedence.
+        EventManager.RegisterClassHandler(typeof(TextBox), ContextMenuService.ContextMenuOpeningEvent,
+            new ContextMenuEventHandler(OnInputMenuOpening));
+        EventManager.RegisterClassHandler(typeof(System.Windows.Controls.Primitives.ScrollBar),
+            ContextMenuService.ContextMenuOpeningEvent, new ContextMenuEventHandler(OnScrollMenuOpening));
         EventManager.RegisterClassHandler(typeof(ToolTip), ToolTip.OpenedEvent,
             new RoutedEventHandler((sender, _) => openTip = (ToolTip)sender));
         EventManager.RegisterClassHandler(typeof(ToolTip), ToolTip.ClosedEvent,
@@ -59,7 +67,6 @@ internal static class Ui
         Fonts.SystemFontFamilies.Any(family => family.Source == NoteFonts.SourceHanSans);
 
     public static bool HasYueHei => YueHei.Value is not null;
-    public static bool IsYueHei(FontFamily family) => family == YueHei.Value;
 
     public static FontFamily Resolve(string font) => font switch
     {
@@ -132,8 +139,7 @@ internal static class Ui
         resources["NoteInlineBrush"] = Brush(Color.FromArgb(36, accent.R, accent.G, accent.B));
         resources["AccentInkBrush"] = Brush(ContrastInk(accent));
         resources["InkBrush"] = Brush(ink);
-        resources["NoteTextBrush"] = theme.Font == NoteFonts.SourceHanSans && !SystemParameters.HighContrast && (dark || pale)
-            ? Brush(ColorFrom(dark ? "#EBEBEB" : "#252931")) : resources["InkBrush"];
+        resources["NoteTextBrush"] = resources["InkBrush"];
         resources["MutedBrush"] = Brush(Shade("#B5A49C", pale ? ColorFrom("#736460") : ink));
         resources["CheckBrush"] = Brush(Shade("#B5A49C", pale ? ColorFrom("#8F7C76") : ink));
         resources["OverdueBrush"] = Brush(dark ? ColorFrom("#FDAFAB") : pale ? ColorFrom("#93444D") : ink);
@@ -391,8 +397,7 @@ internal static class Ui
         {
             button.Content = Glyph(icon);
             button.ToolTip = label;
-            button.Width = 30;
-            button.Height = 30;
+            button.Width = button.Height = Metrics.SizeCompact;
             button.Padding = new Thickness(0);
         }
         AutomationProperties.SetName(button, label);
@@ -400,18 +405,27 @@ internal static class Ui
         return button;
     }
 
+    public static Button CaptionClose(string label, Action close)
+    {
+        var button = Button(label, close, "close");
+        button.Cursor = Cursors.Arrow;
+        button.VerticalAlignment = VerticalAlignment.Center;
+        return button;
+    }
+
     public static FrameworkElement Glyph(string icon)
     {
         var path = new System.Windows.Shapes.Path
         {
+            Tag = icon,
             Data = GlyphGeometry(icon),
-            StrokeThickness = icon == "dots" ? 2.2 : 1.25,
+            StrokeThickness = icon == "dots" ? 2.2 : Metrics.SizePen,
             StrokeLineJoin = PenLineJoin.Round,
             StrokeStartLineCap = PenLineCap.Round,
             StrokeEndLineCap = PenLineCap.Round,
             Stretch = Stretch.Uniform,
-            Width = 14,
-            Height = 14
+            Width = Metrics.SizeIcon,
+            Height = Metrics.SizeIcon
         };
         path.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "MutedBrush");
         return path;
@@ -426,42 +440,12 @@ internal static class Ui
         {
             if (GlyphCache.TryGetValue(icon, out var cached))
                 return cached;
-            var geometry = Geometry.Parse(GlyphData(icon));
+            var geometry = Geometry.Parse(NoteResources.Glyph(icon));
             geometry.Freeze();
             GlyphCache[icon] = geometry;
             return geometry;
         }
     }
-
-    private static string GlyphData(string icon) =>
-        icon switch
-        {
-            "archive" => "M 1.5,2 H 12.5 V 5 H 1.5 Z M 2.5,5 V 12 H 11.5 V 5 M 5.5,7.5 H 8.5",
-            "plus" => "M 2,7 H 12 M 7,2 V 12",
-            "lock" => "M 4,6 V 4 A 3,3 0 0 1 10,4 V 6 M 2.5,6 H 11.5 V 12.5 H 2.5 Z",
-            "unlock" => "M 4,6 V 3.7 A 3,3 0 0 1 9.7,2.6 M 2.5,6 H 11.5 V 12.5 H 2.5 Z",
-            "settings" => "M 1,3.5 H 4 M 7,3.5 H 13 M 4,2 H 7 V 5 H 4 Z M 1,10.5 H 7 M 10,10.5 H 13 M 7,9 H 10 V 12 H 7 Z",
-            "pencil" => "M 2,9.4 L 9.7,1.7 L 12.3,4.3 L 4.5,12 L 1.4,12.6 Z M 8.1,3.3 L 10.7,5.9",
-            "grip" => "M 5,3 h 0.25 M 9,3 h 0.25 M 5,7 h 0.25 M 9,7 h 0.25 M 5,11 h 0.25 M 9,11 h 0.25",
-            "resize" => "M 5,11 L 11,5 M 9,11 L 11,9",
-            "close" => "M 4,4 L 10,10 M 10,4 L 4,10",
-            "search" => "M 9,6 A 3.5,3.5 0 1 1 2,6 A 3.5,3.5 0 1 1 9,6 M 8,9 L 12,13",
-            "pin" => "M 8.4,1.8 L 12.2,5.6 L 10.5,6.2 L 8.7,8 L 8.7,10.1 L 4,5.3 L 6.1,5.3 L 7.9,3.5 Z M 6.3,7.6 L 2.2,11.8",
-            "dots" => "M 7,2.7 h .1 M 7,7 h .1 M 7,11.3 h .1",
-            "copy" => "M 4.8,4.7 H 11.8 V 12 H 4.8 Z M 9.5,2.3 H 2.2 V 9.7",
-            "trash" => "M 2.1,4.3 H 11.9 M 4.8,4.3 V 2.5 H 9.2 V 4.3 M 3.4,4.3 L 4.2,11.8 H 9.8 L 10.6,4.3 M 6.1,6.5 V 9.5 M 7.9,6.5 V 9.5",
-            "eye" => "M 1.3,7 C 4.2,2.2 9.8,2.2 12.7,7 C 9.8,11.8 4.2,11.8 1.3,7 Z M 8.5,7 A 1.5,1.5 0 0 1 5.5,7 A 1.5,1.5 0 0 1 8.5,7 Z",
-            "eye-off" => "M 1.3,7 C 2,5.8 3,4.8 4.1,4.3 M 6.2,3.5 C 8.8,3.2 11.1,4.5 12.7,7 C 12,8.2 11,9.2 9.9,9.7 M 7.8,10.5 C 5.2,10.8 2.9,9.5 1.3,7 M 2,2 L 12,12",
-            "file" => "M 3,1.4 H 8.2 L 11,4.2 V 12.6 H 3 Z M 8.2,1.4 V 4.2 H 11 M 5.2,7 H 8.8 M 5.2,9.5 H 8.8",
-            "image" => "M 1.5,2.5 H 12.5 V 11.5 H 1.5 Z M 2,10 L 5,7 L 7,9 L 9,6 L 12,9",
-            "bold" => "M 4,2.5 H 7 A 2.2,2.2 0 0 1 7,6.9 H 4 M 4,2.5 V 11.5 H 7.7 A 2.3,2.3 0 0 0 7.7,6.9 H 7",
-            "italic" => "M 6.6,2.5 H 11 M 8.8,2.5 L 5.2,11.5 M 3,11.5 H 7.4",
-            "underline" => "M 3.7,2.4 V 6.6 A 3.3,3.3 0 0 0 10.3,6.6 V 2.4 M 2.8,12 H 11.2",
-            "paperclip" => "M 10.6,3.2 L 4.2,9.6 A 2.9,2.9 0 0 0 8.3,13.7 L 12,10 A 4.4,4.4 0 0 0 5.8,3.8 L 2.6,7",
-            "exit" => "M 6,2 H 2.5 V 12 H 6 M 5,7 H 12 M 9.5,4.5 L 12,7 L 9.5,9.5",
-            "chevron" => "M 3,5 L 7,9 L 11,5",
-            _ => throw new ArgumentOutOfRangeException(nameof(icon))
-        };
 
     public static TextBox Input(string label, string text = "")
     {

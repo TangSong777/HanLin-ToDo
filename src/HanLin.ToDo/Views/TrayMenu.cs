@@ -7,13 +7,14 @@ using System.Windows.Media;
 using Drawing = System.Drawing;
 using Drawing2D = System.Drawing.Drawing2D;
 using Forms = System.Windows.Forms;
+using HanLin.Base;
 
 namespace HanLin.ToDo;
 
 internal sealed class TrayMenu : Forms.ContextMenuStrip
 {
-    private const float OuterRadius = 8;
-    private const float ItemRadius = 5;
+    private const float OuterRadius = Metrics.RadiusTray;
+    private const float ItemRadius = Metrics.RadiusTrayItem;
     private const int SubmenuArrowWidth = 10;
     private const int SubmenuArrowPadding = 8;
     private const int DpiChanged = 0x02E0;
@@ -36,7 +37,7 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
         DropShadowEnabled = false;
         fade.Tick += (_, _) =>
         {
-            double t = Math.Min(1, opening.Elapsed.TotalMilliseconds / 110);
+            double t = Math.Min(1, opening.Elapsed.TotalMilliseconds / Metrics.MotionTray);
             Opacity = 1 - 0.15 * Math.Pow(1 - t, 3);
             if (t >= 1) fade.Stop();
         };
@@ -260,8 +261,8 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
             if (e.Item.Tag is not string icon || bounds.Width <= 0 || bounds.Height <= 0)
                 return;
             float scale = Math.Min(bounds.Width, bounds.Height) / 16f;
-            float left = bounds.Left + bounds.Width / 2f - 7 * scale;
-            float top = bounds.Top + bounds.Height / 2f - 7 * scale;
+            float left = bounds.Left + bounds.Width / 2f - Metrics.SizeIcon / 2f * scale;
+            float top = bounds.Top + bounds.Height / 2f - Metrics.SizeIcon / 2f * scale;
             Drawing.PointF Place(Point point) => new(left + (float)point.X * scale, top + (float)point.Y * scale);
 
             using var path = new Drawing2D.GraphicsPath();
@@ -284,7 +285,7 @@ internal sealed class TrayMenu : Forms.ContextMenuStrip
                     path.CloseFigure();
             }
             using var pen = new Drawing.Pen(Color(e.Item.Tag is "exit" ? "OverdueBrush" : "MutedBrush",
-                ItemSystemColor(e.Item)), 1.25f * scale)
+                ItemSystemColor(e.Item)), (float)Metrics.SizePen * scale)
             {
                 StartCap = Drawing2D.LineCap.Round,
                 EndCap = Drawing2D.LineCap.Round,

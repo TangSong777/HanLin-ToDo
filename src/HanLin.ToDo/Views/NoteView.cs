@@ -44,12 +44,16 @@ internal sealed partial class NoteView : DesktopNoteView
     private bool initialized;
     private bool loadedTasks;
     private bool deferredRowRefresh;
+    // Retain collapsed rows only while refining a query on the same task snapshot.
+    private Dictionary<string, TaskRow>? filteredRows;
+    private bool compactRows;
     private bool pendingExpanded = true;
     private bool completedViewExpanded = true;
-    private bool? searchCompletedExpanded;
+    private bool searchPendingExpanded = true;
+    private bool searchCompletedExpanded = true;
     private readonly HashSet<string> enteringRows = [];
     private readonly List<TodoItem> rowOrder = [];
-    // 列表刷新会重建全部行，样式查一次就够；主题换了（Ui.ThemeVersion 变）再取。
+    // Refresh the shared row styles only when the theme changes.
     private (int Version, Style Check, Style Row)? rowStyles;
 
     public event Action? SettingsRequested;
@@ -86,7 +90,10 @@ internal sealed partial class NoteView : DesktopNoteView
 
         pendingButton = CreateGroupButton("待办", () =>
         {
-            pendingExpanded = !pendingExpanded;
+            if (SearchQuery.Length > 0)
+                searchPendingExpanded = !searchPendingExpanded;
+            else
+                pendingExpanded = !pendingExpanded;
             Render();
         });
         taskList.Children.Add(pendingButton);
@@ -119,6 +126,16 @@ internal sealed partial class NoteView : DesktopNoteView
             PanningMode = PanningMode.VerticalOnly,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        taskScroll.SizeChanged += (_, args) =>
+        {
+            bool compact = args.NewSize.Width < 210;
+            if (compact == compactRows)
+                return;
+            compactRows = compact;
+            taskList.Margin = compact ? new Thickness(5, 2, 5, 6) : new Thickness(11, 2, 11, 6);
+            foreach (var row in taskRows.Values)
+                UpdateHandleColumn(row);
         };
         var taskArea = new Grid { Margin = new Thickness(0, 0, 7, 0) };
         taskArea.Children.Add(taskScroll);
@@ -178,6 +195,14 @@ internal sealed partial class NoteView : DesktopNoteView
         notice.IsVisibleChanged += (_, _) => taskCount.Visibility = notice.Visibility == Visibility.Visible
             ? Visibility.Hidden : Visibility.Visible;
         footer.Children.Add(status);
+        footer.SizeChanged += (_, args) =>
+        {
+            // Reserve room for the search button and resize grip on narrow cards.
+            bool wasCompact = viewLabel.MaxWidth < 56;
+            viewLabel.MaxWidth = Math.Clamp(args.NewSize.Width - 75, 24, 92);
+            if (wasCompact != (viewLabel.MaxWidth < 56))
+                RefreshTaskNavigation();
+        };
         var footerBand = MakeFooter(footer);
         Grid.SetRow(footerBand, 3);
         Layout.Children.Add(footerBand);
@@ -209,8 +234,7 @@ internal sealed partial class NoteView : DesktopNoteView
         button.AutomationName((expanded ? "折叠" : "展开") + label);
     }
 
-    private bool PendingExpanded => pendingExpanded || ActiveView == TodoViews.Trash && SearchQuery.Length == 0;
-    private bool CompletedExpanded => SearchQuery.Length > 0 ? searchCompletedExpanded ?? true
+    private bool CompletedExpanded => SearchQuery.Length > 0 ? searchCompletedExpanded
         : ActiveView == TodoViews.Completed ? completedViewExpanded : settings.ShowCompleted;
 
     public void ExpandCompletedView()
@@ -257,6 +281,7 @@ internal sealed partial class NoteView : DesktopNoteView
         // 同一个快照（例如已完成任务再次勾选）没有必要整表重建。
         if (loadedTasks && ReferenceEquals(prior, next) && !deferredRowRefresh)
             return;
+        filteredRows = null;
         if (prior.Items.Count > 0 && SearchQuery.Length == 0)
         {
             // Only tasks that really arrived are animated in; a fresh window or filtered list stays calm.
@@ -267,7 +292,7 @@ internal sealed partial class NoteView : DesktopNoteView
         }
         if (CanRefreshRows)
         {
-            Render();
+            Render(reuseRows: true);
             if (loadedTasks || prior.Items.Count == 0 && next.Items.Count == 1)
                 AnimateTaskChanges(prior);
         }
@@ -283,7 +308,7 @@ internal sealed partial class NoteView : DesktopNoteView
     private void RefreshDeferredRows()
     {
         if (deferredRowRefresh && CanRefreshRows)
-            Render();
+            Render(reuseRows: true);
     }
 
     public void RefreshTime()
@@ -317,13 +342,29 @@ internal sealed partial class NoteView : DesktopNoteView
             ShowNotice(null);
     }
 
-    private void Render()
+    private void Render(bool reuseRows = false, bool searchChanged = false)
     {
+        var previousFilter = filteredRows;
+        filteredRows = null;
         var oldFocus = Keyboard.FocusedElement as CheckBox;
         var oldRows = oldFocus is null ? [] : taskRows.ToArray();
         int focusedIndex = Array.FindIndex(oldRows, row => ReferenceEquals(row.Value.Check, oldFocus));
         deferredRowRefresh = false;
-        lastRender = DateTime.Now;
+        var now = DateTime.Now;
+        Dictionary<string, TaskRow>? reusable = null;
+        if (reuseRows && !selecting && rowStyles?.Version == Ui.ThemeVersion &&
+            now.Date == lastRender.Date && now >= lastRender && (nextTimedDeadline == null || now < nextTimedDeadline))
+        {
+            reusable = searchChanged && previousFilter != null
+                ? previousFilter : new(taskRows.Count, StringComparer.Ordinal);
+            foreach (var (item, row) in taskRows)
+            {
+                // Expanded details own controls bound to a particular file or task.
+                if (row.Face.ContextMenu?.IsOpen != true && !HasInlineDetails(item))
+                    reusable.TryAdd(item.Line, row);
+            }
+        }
+        lastRender = now;
         nextTimedDeadline = null;
         foreach (var item in snapshot.Items)
         {
@@ -342,9 +383,6 @@ internal sealed partial class NoteView : DesktopNoteView
         Ui.DismissToolTip(taskScroll);
         taskRows.Clear();
         rowOrder.Clear();
-        pending.Children.Clear();
-        completed.Children.Clear();
-        RefreshTaskNavigation();
 
         string query = SearchQuery;
         string view = ActiveView;
@@ -353,6 +391,10 @@ internal sealed partial class NoteView : DesktopNoteView
         UpdateTextNoteDisclosure();
         if (trash)
         {
+            selected.Clear();
+            RefreshTaskNavigation();
+            pending.Children.Clear();
+            completed.Children.Clear();
             RenderTrash();
             UpdateExpandAllButton();
             if (focusedIndex >= 0)
@@ -362,18 +404,22 @@ internal sealed partial class NoteView : DesktopNoteView
         var visible = VisibleTasks();
         var remaining = visible.Where(item => !item.Done).ToArray();
         var finished = visible.Where(item => item.Done).ToArray();
+        bool reorder = CanReorder;
+        var pendingRows = new List<UIElement>();
+        var completedRows = new List<UIElement>();
         taskCount.Text = query.Length > 0 || view == TodoViews.Completed ? $"{visible.Length} 项" : $"{remaining.Length} 项";
         taskCount.Visibility = Visibility.Visible;
-        LabelGroup(pendingButton, "待办", remaining.Length, pendingExpanded);
-        if (pendingExpanded && remaining.Length == 0)
+        bool showPending = query.Length > 0 ? searchPendingExpanded : pendingExpanded;
+        LabelGroup(pendingButton, "待办", remaining.Length, showPending);
+        if (showPending && remaining.Length == 0)
         {
             var empty = Label(query.Length == 0 ? "暂无待办" : "没有匹配的待办", 13, "MutedBrush");
             empty.Margin = new Thickness(6, 12, 6, 10);
-            pending.Children.Add(empty);
+            pendingRows.Add(empty);
         }
-        if (pendingExpanded)
+        if (showPending)
             foreach (var item in remaining)
-                pending.Children.Add(MakeRow(item));
+                pendingRows.Add(RowFor(item, reusable, reorder));
 
         LabelGroup(completedButton, "已完成", finished.Length, CompletedExpanded);
         if (CompletedExpanded)
@@ -383,23 +429,64 @@ internal sealed partial class NoteView : DesktopNoteView
                 ? finished
                 : finished[^CompletedRowLimit..];
             foreach (var item in recent)
-                completed.Children.Add(MakeRow(item));
+                completedRows.Add(RowFor(item, reusable, reorder));
             if (recent.Length < finished.Length)
             {
                 var hint = Label("仅显示最近 " + CompletedRowLimit + " 条已完成，共 " + finished.Length + " 条。", 11, "MutedBrush");
                 hint.Margin = new Thickness(6, 2, 6, 6);
-                completed.Children.Add(hint);
+                completedRows.Add(hint);
             }
             if (finished.Length == 0)
             {
                 var empty = Label(query.Length == 0 ? "暂无已完成待办" : "没有匹配的已完成待办", 13, "MutedBrush");
                 empty.Margin = new Thickness(6, 4, 6, 7);
-                completed.Children.Add(empty);
+                completedRows.Add(empty);
             }
         }
+        // Filters, folded groups and the archive limit can all hide earlier selections.
+        if (selected.Count != 0)
+            selected.IntersectWith(rowOrder);
+        RefreshTaskNavigation();
+        if (searchChanged && query.Length > 0 && reusable is { Count: > 0 })
+            filteredRows = reusable;
+        var hidden = filteredRows?.Values.Select(row => row.Face).ToHashSet();
+        SetRows(pending.Children, pendingRows, hidden);
+        SetRows(completed.Children, completedRows, hidden);
         UpdateExpandAllButton();
         if (focusedIndex >= 0)
             RestoreTaskCheckFocus(oldRows[focusedIndex].Key, focusedIndex);
+    }
+
+    // Keep the common prefix and suffix attached to the visual tree, including
+    // when an insertion changes every subsequent source offset.
+    private static void SetRows(UIElementCollection children, List<UIElement> rows, HashSet<Border>? hidden)
+    {
+        // Keep filtered rows attached while the query changes. Visible rows
+        // alone participate in keyboard navigation, selection and actions.
+        if (hidden != null)
+        {
+            int next = 0;
+            var desired = new List<UIElement>(rows.Count + children.Count);
+            foreach (UIElement child in children)
+            {
+                if (child is Border face && hidden.Contains(face))
+                {
+                    face.Visibility = Visibility.Collapsed;
+                    desired.Add(face);
+                }
+                else if (next < rows.Count && rows[next] == child)
+                    desired.Add(rows[next++]);
+            }
+            desired.AddRange(rows.Skip(next));
+            rows = desired;
+        }
+        int first = 0, tail = 0;
+        int limit = Math.Min(children.Count, rows.Count);
+        while (first < limit && children[first] == rows[first]) first++;
+        while (first + tail < limit && children[children.Count - tail - 1] == rows[rows.Count - tail - 1]) tail++;
+        int remove = children.Count - first - tail;
+        if (remove > 0) children.RemoveRange(first, remove);
+        for (int i = first; i < rows.Count - tail; i++) children.Insert(i, rows[i]);
     }
 
     private void RestoreTaskCheckFocus(TodoItem previous, int previousIndex)
@@ -425,23 +512,43 @@ internal sealed partial class NoteView : DesktopNoteView
         return grid;
     }
 
-    private FrameworkElement MakeRow(TodoItem item)
+    private Border RowFor(TodoItem item, Dictionary<string, TaskRow>? reusable, bool reorder)
+    {
+        TaskRow row;
+        if (reusable != null && reusable.Remove(item.Line, out var old) && old.Check.IsChecked == item.Done &&
+            (old.Item == item || old.Item with { Offset = item.Offset } == item))
+        {
+            row = old;
+            row.Item = item;
+        }
+        else row = MakeRow(item);
+        if (row.Face.Visibility == Visibility.Collapsed)
+            row.Face.Visibility = Visibility.Visible;
+        UpdateReorderHandle(row, reorder);
+        taskRows.Add(item, row);
+        rowOrder.Add(item);
+        return row.Face;
+    }
+
+    private TaskRow MakeRow(TodoItem item)
     {
         var grid = CreateRowHeader();
-        var check = new CheckBox { Style = rowStyles!.Value.Check,
-            IsChecked = selecting ? selected.Contains(item) : item.Done };
+        var task = new TaskRow(item, grid);
+        var check = task.Check;
+        check.Style = rowStyles!.Value.Check;
+        check.IsChecked = selecting ? selected.Contains(item) : item.Done;
         AutomationProperties.SetName(check, (selecting ? "选择 " : item.Done ? "取消完成 " : "完成 ") + item.Title);
-        check.Checked += (_, _) => SetRowSelectionOrDone(item, true);
-        check.Unchecked += (_, _) => SetRowSelectionOrDone(item, false);
+        check.Checked += (_, _) => SetRowSelectionOrDone(task, true);
+        check.Unchecked += (_, _) => SetRowSelectionOrDone(task, false);
         check.PreviewKeyDown += (_, args) =>
         {
-            if (args.Key is Key.Up or Key.Down)
+            if (Keyboard.Modifiers == ModifierKeys.None && args.Key is Key.Up or Key.Down)
             {
                 args.Handled = true;
-                MoveRowFocus(item, args.Key == Key.Up ? -1 : 1);
+                MoveRowFocus(task.Item, args.Key == Key.Up ? -1 : 1);
             }
             else
-                HandleTaskRowShortcut(item, args);
+                HandleTaskRowShortcut(task.Item, args);
         };
         Grid.SetColumn(check, 1);
         grid.Children.Add(check);
@@ -504,7 +611,7 @@ internal sealed partial class NoteView : DesktopNoteView
         Grid.SetColumn(actions, 3);
         grid.Children.Add(actions);
 
-        var feedback = new Border { CornerRadius = new CornerRadius(5), Opacity = 0, IsHitTestVisible = false };
+        var feedback = task.Feedback;
         feedback.SetResourceReference(BackgroundProperty, "TintBrush");
         var rowContent = new Grid();
         rowContent.Children.Add(feedback);
@@ -517,30 +624,30 @@ internal sealed partial class NoteView : DesktopNoteView
         attachmentTarget.SetResourceReference(BorderBrushProperty, "AccentBrush");
         rowContent.Children.Add(attachmentTarget);
         rowContent.Children.Add(body);
-        var row = new Border { Child = rowContent, Style = rowStyles!.Value.Row };
+        var row = task.Face;
+        row.Child = rowContent;
+        row.Style = rowStyles.Value.Row;
         row.SetResourceReference(BorderBrushProperty, "LineBrush");
         if (!selecting)
         {
             var menu = CreateMenu();
             menu.MaxWidth = 276;
             row.ContextMenu = menu;
-            row.ContextMenuOpening += (_, _) => PopulateItemMenu(menu, item);
-            menu.KeyDown += (_, args) => HandleTaskRowShortcut(item, args, menu);
+            row.ContextMenuOpening += (_, _) => PopulateItemMenu(menu, task.Item);
+            menu.KeyDown += (_, args) => HandleTaskRowShortcut(task.Item, args, menu);
         }
-        EnableAttachmentDrop(row, item, attachmentTarget);
-        var handle = CanReorder
-            ? CreateRowHandle(item.Title, row, item.Done ? completed : pending, move => MoveTask(item, move))
-            : null;
-        if (handle is not null)
-            grid.Children.Insert(0, handle);
-        taskRows.Add(item, new TaskRow(row, handle, feedback, check));
-        rowOrder.Add(item);
+        EnableAttachmentDrop(task, attachmentTarget);
         if (SearchQuery.Length == 0 && item.Details.Id is { } id && enteringRows.Remove(id))
         {
             row.Opacity = 0;
-            row.Loaded += (_, _) => Ui.SlideFadeIn(row);
+            row.Loaded += AnimateEntry;
+            void AnimateEntry(object sender, RoutedEventArgs e)
+            {
+                row.Loaded -= AnimateEntry;
+                Ui.SlideFadeIn(row);
+            }
         }
-        return row;
+        return task;
     }
 
     // 复选框上的上下键在行之间移动。
@@ -550,10 +657,10 @@ internal sealed partial class NoteView : DesktopNoteView
         if (index < 0)
             return;
         int next = index + delta;
-        if (next < 0 || next >= rowOrder.Count)
-            return;
-        if (taskRows.TryGetValue(rowOrder[next], out var row))
-            row.Check.Focus();
+        if (next < 0 && searchRow.Visibility == Visibility.Visible)
+            ShowSearch();
+        else if (next >= 0 && next < rowOrder.Count)
+            taskRows[rowOrder[next]].Check.Focus();
     }
 
     private sealed class DetailHeading(TodoItem item) : Border

@@ -7,14 +7,15 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Threading;
+using HanLin.Base;
 
 namespace HanLin.ToDo;
 
 internal abstract class DesktopNoteView : Border
 {
-    public const int ShadowMargin = 9;
-    public const int ResizeBand = 7;
-    protected const int BarHeight = 42;
+    public const int ShadowMargin = Metrics.SizeShadow;
+    public const int ResizeBand = Metrics.SizeGrip;
+    protected const int BarHeight = Metrics.SizeNoteBar;
     protected NoteTypography TypeSizes { get; private set; } = new(NoteTheme.DefaultTextSize, 100, 1);
     private readonly Action updateHeader;
     protected static readonly Thickness BarMargin = new(10, 0, 8, 0);
@@ -79,7 +80,7 @@ internal abstract class DesktopNoteView : Border
         header.Children.Add(more);
         updateHeader = () =>
         {
-            bool compact = header.ActualWidth < 30 * HeaderActions.Children.Count +
+            bool compact = header.ActualWidth < Metrics.SizeCompact * HeaderActions.Children.Count +
                 TypeSizes.Caption * (caption is TextBox ? 4 : 2) + 16;
             HeaderActions.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
             more.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
@@ -122,17 +123,15 @@ internal abstract class DesktopNoteView : Border
     {
         if (separate)
             menu.Items.Add(new Separator { Style = (Style)Application.Current.FindResource("SoftMenuDivider") });
-        foreach (var (mode, label) in new (NoteColorMode, string)[]
+        foreach (var (mode, label, icon) in new[]
         {
-            (NoteColorMode.System, "与系统保持一致"), (NoteColorMode.Light, "明亮"), (NoteColorMode.Dark, "暗黑")
+            (NoteColorMode.System, "与系统保持一致", "system"),
+            (NoteColorMode.Light, "明亮", "sun"),
+            (NoteColorMode.Dark, "暗黑", "moon")
         })
         {
-            var item = new MenuItem
-            {
-                Header = label,
-                IsCheckable = true,
-                Style = (Style)Application.Current.FindResource("SoftMenuItem")
-            };
+            var item = Ui.MenuEntry(label, icon);
+            item.IsCheckable = true;
             menu.Opened += (_, _) => item.IsChecked = Ui.ColorMode == mode;
             item.Click += (_, _) => ColorModeRequested?.Invoke(mode);
             menu.Items.Add(item);
@@ -215,7 +214,6 @@ internal abstract class DesktopNoteView : Border
     {
         var menu = new ContextMenu { Style = (Style)Application.Current.FindResource("SoftMenu") };
         var more = Ui.Button("更多操作", () => menu.IsOpen = true, "dots");
-        more.Width = 26;
         more.Visibility = Visibility.Collapsed;
         menu.PlacementTarget = more;
         menu.Placement = PlacementMode.Bottom;
@@ -225,12 +223,9 @@ internal abstract class DesktopNoteView : Border
             foreach (Button action in actions.Children)
             {
                 if (action.Visibility != Visibility.Visible) continue;
-                var item = new MenuItem
-                {
-                    Header = action.ToolTip,
-                    IsEnabled = action.IsEnabled,
-                    Style = (Style)Application.Current.FindResource("SoftMenuItem")
-                };
+                var icon = (action.Content as FrameworkElement)?.Tag as string;
+                var item = Ui.MenuEntry(action.ToolTip?.ToString() ?? "", icon ?? "dots");
+                item.IsEnabled = action.IsEnabled;
                 item.Click += (_, _) => action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, action));
                 menu.Items.Add(item);
             }
@@ -341,16 +336,21 @@ internal abstract class DesktopNoteView : Border
         edges = ResizeEdge.None;
         if (appearance is not { Locked: false })
             return false;
+        // The resize band sits on top of the editor at the card edge. Resolve
+        // that hit before walking the visual tree so an editor cannot consume
+        // the gesture that is clearly intended to resize the window.
+        var edgeAtPoint = ResizeEdgesAt(point);
         bool inTitleBar = false;
         for (var element = origin as DependencyObject; element is not null; element = InputParent(element))
         {
-            if (element is TextNoteEditor or ButtonBase or TextBoxBase or RangeBase or Thumb or ComboBox or DatePicker)
+            if (edgeAtPoint == ResizeEdge.None &&
+                element is TextNoteEditor or ButtonBase or TextBoxBase or RangeBase or Thumb or ComboBox or DatePicker)
                 return false;
             if (element == titleBand)
                 inTitleBar = true;
             if (element == card)
             {
-                edges = ResizeEdgesAt(point);
+                edges = edgeAtPoint;
                 return edges != ResizeEdge.None || inTitleBar;
             }
         }

@@ -9,7 +9,6 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Markup;
 using System.Threading.Tasks;
 
 namespace HanLin.ToDo;
@@ -19,7 +18,7 @@ internal sealed class TaskDetailsEditor : StackPanel
     private readonly TodoDetails original;
     private readonly ComboBox repeat;
     private readonly TextBox repeatInterval;
-    private readonly DatePicker reminder;
+    private readonly NoteDatePicker reminder;
     private readonly TextBox reminderTime;
     private readonly TextBox memo;
     private readonly TextBox tags;
@@ -78,11 +77,10 @@ internal sealed class TaskDetailsEditor : StackPanel
         repeatRow.Children.Add(repeat);
         Field("重复方式与间隔", repeatRow);
 
-        reminder = new DatePicker
+        reminder = new NoteDatePicker
         {
             Style = (Style)Application.Current.FindResource("SoftDatePicker"),
-            Language = XmlLanguage.GetLanguage("zh-CN"), Tag = "打开提醒日历",
-            FirstDayOfWeek = DayOfWeek.Monday, SelectedDateFormat = DatePickerFormat.Short,
+            Tag = "打开提醒日历",
             SelectedDate = details.Reminder?.Date, DisplayDate = details.Reminder?.Date ?? DateTime.Today
         };
         reminder.AutomationName("提醒日期");

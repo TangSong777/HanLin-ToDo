@@ -23,10 +23,10 @@ internal sealed record NoteLink(string Prefix, string Suffix)
         for (int i = links.Count - 1; i >= 0; i--)
         {
             var last = links[i];
-            if (last.Reference != null || NoteMarkdown.LocalPath(last.Url) is not { } path) continue;
+            if (last.IsImage || last.Reference != null || NoteMarkdown.LocalPath(last.Url) is not { } path) continue;
             int first = i;
             var syntax = From(last, document);
-            while (first > 0 && links[first - 1] is { Reference: null } previous &&
+            while (first > 0 && links[first - 1] is { Reference: null, IsImage: false } previous &&
                    previous.Span.End + 1 == links[first].Span.Start && previous.Url == last.Url &&
                    From(previous, document) == syntax)
                 first--;
@@ -66,6 +66,28 @@ internal sealed record NoteLink(string Prefix, string Suffix)
         return repaired?.ToString() ?? source;
     }
 
+    internal static bool TryAddress(string address, string selected, out (string Label, string Url, string Source) link)
+    {
+        link = default;
+        if (address.AsSpan().ContainsAny('\r', '\n', '\0')) return false;
+        string label = selected.Trim();
+        if (label.AsSpan().ContainsAny('\r', '\n', '\uE000')) return false;
+        var target = address.Trim().Trim('"');
+        if (NoteMarkdown.LocalPath(target) is { } path && path.IndexOfAny(['<', '>', '"', '|']) < 0)
+        {
+            var file = FilePart(path);
+            if (label.Length > 0) file = file with { Text = label };
+            link = (file.Text, path, FileMarkdown(file));
+            return true;
+        }
+        if (!Uri.TryCreate(target, UriKind.Absolute, out var uri) ||
+            uri.Scheme is not ("http" or "https") || uri.Host.Length == 0) return false;
+        if (label.Length == 0) label = target;
+        var url = uri.AbsoluteUri.Replace("|", "%7C");
+        link = (label, url, $"[{Escape(label)}](<{url}>)");
+        return true;
+    }
+
     internal static TextNotePart FilePart(string path)
     {
         string name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
@@ -77,8 +99,8 @@ internal sealed record NoteLink(string Prefix, string Suffix)
 
     internal static NoteLink From(LinkInline link, TextDocument document)
     {
-        int start = link.FirstChild!.Span.Start;
-        int end = link.LastChild!.Span.End + 1;
+        int start = link.FirstChild?.Span.Start ?? link.Span.Start + 2;
+        int end = link.LastChild?.Span.End + 1 ?? start;
         if (link.LastChild is LineBreakInline && document.GetLineByOffset(link.LastChild.Span.Start).NextLine is { } next)
             end = next.Offset;
         string prefix = document.GetText(link.Span.Start, start - link.Span.Start);

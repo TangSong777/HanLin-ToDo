@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
+using HanLin.Base;
 
 namespace HanLin.ToDo;
 
@@ -39,11 +40,10 @@ internal static class NoteFonts
 
 internal sealed record NoteTheme
 {
-    public const int DefaultWidth = 236;
-    public const int DefaultHeight = 411;
-    public const int DefaultTextSize = 14;
-    public const int DefaultLineGap = 4;
-    public const int MaximumLineGap = 16;
+    public const int DefaultWidth = Metrics.SizeNoteW;
+    public const int DefaultHeight = Metrics.SizeNoteH;
+    public const int DefaultTextSize = Metrics.SettingsSizeDefault;
+    public const int DefaultLineGap = Metrics.SettingsLineGapDefault;
     public const int DefaultRowPadding = 6;
     public const int MinimumScale = 75;
     public const int MaximumScale = 160;
@@ -58,6 +58,7 @@ internal sealed record NoteTheme
     public NoteTitleFont TitleFont { get; init; } = NoteTitleFont.YueHei;
     public int Size { get; init; } = DefaultTextSize;
     public int LineGap { get; init; } = DefaultLineGap;
+    public int ParagraphGap { get; init; } = Metrics.SettingsParagraphGapDefault;
     public int Radius { get; init; } = 8;
     public int Padding { get; init; } = DefaultRowPadding;
     public int Width { get; init; } = DefaultWidth;
@@ -84,8 +85,9 @@ internal sealed record NoteTheme
                 NoteTitleFont.SimSun => NoteTitleFont.SimSun,
                 _ => NoteTitleFont.YueHei
             },
-            Size = Math.Clamp(Size, 13, 22),
-            LineGap = Math.Clamp(LineGap, 0, MaximumLineGap),
+            Size = Math.Clamp(Size, Metrics.SettingsSizeMin, Metrics.SettingsSizeMax),
+            LineGap = Math.Clamp(LineGap, Metrics.SettingsLineGapMin, Metrics.SettingsLineGapMax),
+            ParagraphGap = Math.Clamp(ParagraphGap, Metrics.SettingsParagraphGapMin, Metrics.SettingsParagraphGapMax),
             Radius = Math.Clamp(Radius, 0, 24),
             Padding = Math.Clamp(Padding, 2, 14),
             Scale = Math.Clamp(Scale, MinimumScale, MaximumScale)
@@ -160,6 +162,7 @@ internal sealed record NotePreferences
     public NotePixels? Pixels { get; init; }
     public bool Locked { get; init; }
     public bool Pinned { get; init; }
+    public bool WindowsVisible { get; init; } = true;
     public bool ShowCompleted { get; init; }
     public bool AnimationsEnabled { get; init; } = true;
     // A missing flag in pre-2.2 settings means the existing startup entry is authoritative.
@@ -319,6 +322,9 @@ internal sealed class TaskLocation(string profileDirectory, bool commandLineOver
 
 internal static class AtomicFile
 {
+    public static void WriteJson<T>(string path, T value) =>
+        Write(path, stream => JsonSerializer.Serialize(stream, value), overwrite: true, beforeReplace: null);
+
     public static void Write(string path, string text, Action? beforeReplace = null) =>
         Write(path, stream => stream.Write(Encoding.UTF8.GetBytes(text)), overwrite: true,
             beforeReplace: beforeReplace is null ? null : _ => beforeReplace());

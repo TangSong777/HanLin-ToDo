@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Text.RegularExpressions;
 using ICSharpCode.AvalonEdit.Document;
 
@@ -40,6 +41,7 @@ internal sealed class NoteWorkspace
         Dictionary<Guid, NoteResult> Lookup, (NoteResult Source, NoteTarget Target)[] Links);
     private readonly Dictionary<Guid, Index> notes = new();
     private readonly Dictionary<Guid, NoteResult> tasks = new();
+    private Dictionary<(Guid Document, bool Task), List<NoteResult>>? backlinks;
     internal event Action<Guid>? Changed;
     internal Func<NoteTarget, bool>? Navigate { get; set; }
     internal Func<Guid, TextNoteView?>? OpenEditor { get; set; }
@@ -60,47 +62,68 @@ internal sealed class NoteWorkspace
     {
         string location = $"{info.Date:yyyy.MM.dd} · {info.Archive ?? "未归档"}";
         string heading = "";
+        string section = info.Title;
         notes.TryGetValue(id, out var previous);
-        var entries = new List<NoteResult>();
-        var lookup = new Dictionary<Guid, NoteResult>();
+        var entries = new List<NoteResult>(model.Blocks.Count);
+        var lookup = new Dictionary<Guid, NoteResult>(model.Keys.Length);
         var edges = new List<(NoteResult, NoteTarget)>();
+        string source = text.Text;
         int linkIndex = 0;
         foreach (var block in model.Blocks)
         {
             List<NoteTarget>? targets = null;
-            string value = text.GetText(block.Start, block.Length);
+            var raw = source.AsSpan(block.Start, block.Length);
             int first = linkIndex;
             while (linkIndex < markup.Links.Count && markup.Links[linkIndex].Span.Start < block.End) linkIndex++;
-            for (int i = linkIndex - 1; i >= first; i--)
+            StringBuilder? rendered = null;
+            int offset = block.Start;
+            for (int i = first; i < linkIndex; i++)
             {
                 var link = markup.Links[i];
-                if (link.Span.Start < block.Start || link.Span.End >= block.End) continue;
+                if (link.Span.Start < offset || link.Span.End >= block.End) continue;
                 if (NoteTarget.TryParse(link.Url, out var target)) (targets ??= []).Add(target);
-                value = value.Remove(link.Span.Start - block.Start, link.Span.Length)
-                    .Insert(link.Span.Start - block.Start, NoteLink.Label(link));
+                rendered ??= new StringBuilder();
+                rendered.Append(raw.Slice(offset - block.Start, link.Span.Start - offset)).Append(NoteLink.Label(link));
+                offset = link.Span.End + 1;
             }
+            var prior = previous?.Lookup.GetValueOrDefault(block.Id);
+            string value;
+            if (rendered == null && block.Kind == BlockKind.Paragraph && prior != null &&
+                raw.Trim().SequenceEqual(prior.Preview) && !raw.Contains('\uE000'))
+                value = prior.Preview;
+            else
+                value = rendered?.Append(raw[(offset - block.Start)..]).ToString() ?? raw.ToString();
             if (value.Contains('\uE000'))
                 value = TextNoteAttachmentCatalog.Token.Replace(value, match =>
                     catalog.TryGet(match.Value, out var part) ? part.Text : "");
             if (block.Kind is BlockKind.Task or BlockKind.Heading or BlockKind.List or BlockKind.Quote)
                 value = Regex.Replace(value, @"^\s*(?:#{1,6}|>|[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?", "");
             value = value.Trim();
-            string label = Compact(value);
-            if (block.Kind == BlockKind.Heading) heading = label;
-            string context = info.Title + (heading == "" || label == heading ? "" : " › " + heading);
-            var prior = previous?.Lookup.GetValueOrDefault(block.Id);
-            var entry = prior != null && prior.Target.Block == block.Id && prior.Context == context && prior.Preview == value
+            if (prior?.Target.Block != block.Id || prior.Preview != value) prior = null;
+            string label = prior != null && value.Length > 0 ? prior.Label : Compact(value);
+            if (block.Kind == BlockKind.Heading)
+            {
+                heading = label;
+                section = heading == "" ? info.Title : info.Title + " › " + heading;
+            }
+            string context = label == heading ? info.Title : section;
+            var entry = prior != null && prior.Context == context
                 ? prior : new NoteResult(new(id, block.Id), label.Length == 0 ? "空段落" : label, context, value);
             if (value.Length > 0) entries.Add(entry);
             for (int n = block.First; n <= block.Last; n++)
-                foreach (var key in model.Keys[n-1].Ids)
-                    lookup.TryAdd(key, entry);
+            {
+                var key = model.Keys[n-1];
+                lookup.TryAdd(key.Id, entry);
+                if (key.Aliases != null)
+                    foreach (var alias in key.Aliases) lookup.TryAdd(alias, entry);
+            }
             if (targets != null)
-                foreach (var target in targets.Distinct()) edges.Add((entry, target));
+                foreach (var target in targets) edges.Add((entry, target));
         }
         var doc = new NoteResult(new(id), info.Title, location,
             string.Join("\n", entries.Take(8).Select(item => item.Preview)));
         notes[id] = new Index(doc, entries.ToArray(), lookup, edges.ToArray());
+        backlinks = null;
         Changed?.Invoke(id);
     }
 
@@ -115,6 +138,7 @@ internal sealed class NoteWorkspace
     internal void Remove(Guid id)
     {
         notes.Remove(id);
+        backlinks = null;
         Changed?.Invoke(id);
     }
 
@@ -157,12 +181,34 @@ internal sealed class NoteWorkspace
     {
         var results = blocks ? notes.Values.SelectMany(note => note.Blocks).Concat(tasks.Values)
             : notes.Values.Select(note => note.Document);
-        return results.Where(result => result.Label.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                result.Context.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                result.Preview.Contains(query, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(result => result.Label.StartsWith(query, StringComparison.OrdinalIgnoreCase));
+        // Preserve the two stable priority groups. The chooser only needs the first 40 or 60.
+        if (query.Length == 0) return results;
+        const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
+        return results.Where(result => result.Label.StartsWith(query, comparison))
+            .Concat(results.Where(result => !result.Label.StartsWith(query, comparison) &&
+                (result.Label.Contains(query, comparison) || result.Context.Contains(query, comparison) ||
+                 result.Preview.Contains(query, comparison))));
     }
 
-    internal IEnumerable<NoteResult> Backlinks(Guid id, bool task = false) => notes.Values.SelectMany(note => note.Links)
-        .Where(edge => edge.Target.Task == task && (Resolve(edge.Target)?.Target.Document ?? edge.Target.Document) == id).Select(edge => edge.Source).Distinct();
+    internal IReadOnlyList<NoteResult> Backlinks(Guid id, bool task = false)
+    {
+        // Resolve moved blocks once for all windows, after updating both lookup and edges.
+        if (backlinks == null)
+        {
+            backlinks = new();
+            foreach (var note in notes.Values)
+            {
+                foreach (var (source, target) in note.Links)
+                {
+                    Guid document = target.Block == default ? target.Document :
+                        Resolve(target)?.Target.Document ?? target.Document;
+                    var key = (document, target.Task);
+                    if (!backlinks.TryGetValue(key, out var sources)) backlinks[key] = sources = [];
+                    // Edges from one source block are contiguous, even for different aliases.
+                    if (sources.Count == 0 || !ReferenceEquals(sources[^1], source)) sources.Add(source);
+                }
+            }
+        }
+        return backlinks.TryGetValue((id, task), out var matches) ? matches : [];
+    }
 }

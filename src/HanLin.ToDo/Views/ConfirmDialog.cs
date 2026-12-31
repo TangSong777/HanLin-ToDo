@@ -57,7 +57,6 @@ internal sealed class ConfirmDialog : Window
                 input.TextWrapping = TextWrapping.Wrap;
                 input.MaxLines = 5;
                 input.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-                TextNoteView.SetupEditMenu(input);
             }
             input.Margin = new Thickness(0, 10, 0, 0);
         }

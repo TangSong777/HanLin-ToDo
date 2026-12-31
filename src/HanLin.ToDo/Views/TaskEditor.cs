@@ -2,15 +2,12 @@ using System;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
-using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Threading;
-using Calendar = System.Windows.Controls.Calendar;
 using Forms = System.Windows.Forms;
 
 namespace HanLin.ToDo;
@@ -19,15 +16,13 @@ internal sealed class TaskEditor : Border
 {
     private static readonly CultureInfo DateCulture = CultureInfo.GetCultureInfo("zh-CN");
     private readonly TextBox title;
-    private readonly DatePicker date;
+    private readonly NoteDatePicker date;
     private readonly DeadlineTimeBox time;
     private readonly TextBlock error;
     private readonly TaskDetailsEditor detailsEditor;
     private readonly TaskInfoEditor? infoEditor;
     private readonly Func<TodoDraft, string?> save;
     private readonly Action cancel;
-    private Calendar? keyboardCalendar;
-    private DateTime? dateBeforeKeyboardSelection;
     private bool invalidDate;
     private string hintText = "";
 
@@ -48,13 +43,10 @@ internal sealed class TaskEditor : Border
         fields.Children.Add(taskLabel);
         fields.Children.Add(title);
 
-        date = new DatePicker
+        date = new NoteDatePicker
         {
             Style = (Style)Application.Current.FindResource("SoftDatePicker"),
-            Language = XmlLanguage.GetLanguage("zh-CN"),
-            FirstDayOfWeek = DayOfWeek.Monday,
             Tag = "打开日历",
-            SelectedDateFormat = DatePickerFormat.Short,
             DisplayDate = due?.Date.ToDateTime(TimeOnly.MinValue) ?? DateTime.Today,
             SelectedDate = due?.Date.ToDateTime(TimeOnly.MinValue)
         };
@@ -115,15 +107,7 @@ internal sealed class TaskEditor : Border
             if (!date.IsDropDownOpen)
                 RefreshDateInput();
         };
-        date.CalendarClosed += (_, _) =>
-        {
-            if (keyboardCalendar is { } calendar)
-            {
-                calendar.PreviewKeyDown -= OnKeyboardCalendarKey;
-                keyboardCalendar = null;
-            }
-            RefreshDateInput();
-        };
+        date.CalendarClosed += (_, _) => RefreshDateInput();
         date.DateValidationError += (_, args) =>
         {
             args.ThrowException = false;
@@ -148,7 +132,11 @@ internal sealed class TaskEditor : Border
         Child = CreateCaptureForm(fields, buttons);
         hintText = editing ? "" : "Tab 选日期，Enter 确认，再按 Enter 保存";
         ResetHint();
-        title.PreviewKeyDown += OpenKeyboardCalendar;
+        title.PreviewKeyDown += (_, args) =>
+        {
+            if (!IsPickerOpen)
+                date.OpenFrom(title, args);
+        };
         KeyDown += OnKey;
         PreviewKeyDown += OnEnter;
     }
@@ -199,41 +187,6 @@ internal sealed class TaskEditor : Border
         if (title.IsVisible && !IsPickerOpen && title.Focus())
             title.SelectAll();
     }));
-
-    private void OpenKeyboardCalendar(object sender, KeyEventArgs args)
-    {
-        if (args.Key != Key.Tab || args.KeyboardDevice.Modifiers != ModifierKeys.None || IsPickerOpen)
-            return;
-
-        date.ApplyTemplate();
-        if (date.Template.FindName("PART_Popup", date) is not Popup { Child: Calendar calendar })
-            return;
-
-        dateBeforeKeyboardSelection = date.SelectedDate;
-        DateTime start = dateBeforeKeyboardSelection ?? DateTime.Today;
-        date.SelectedDate = start;
-        date.DisplayDate = start;
-        keyboardCalendar = calendar;
-        calendar.PreviewKeyDown += OnKeyboardCalendarKey;
-        args.Handled = true;
-        date.IsDropDownOpen = true;
-    }
-
-    private void OnKeyboardCalendarKey(object sender, KeyEventArgs args)
-    {
-        if (!date.IsDropDownOpen || args.KeyboardDevice.Modifiers != ModifierKeys.None)
-            return;
-
-        if (args.Key == Key.Escape)
-            date.SelectedDate = dateBeforeKeyboardSelection;
-        else if (args.Key != Key.Enter || keyboardCalendar?.DisplayMode != CalendarMode.Month)
-            return;
-
-        args.Handled = true;
-        date.IsDropDownOpen = false;
-        // 第一次 Enter 只确认日期，焦点回到输入框；再按一次 Enter 才保存。
-        Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => title.Focus()));
-    }
 
     private void OnKey(object sender, KeyEventArgs args)
     {
@@ -355,7 +308,7 @@ internal sealed class TaskEditor : Border
     }
 }
 
-internal sealed class CaptureWindow : Window
+internal sealed class CaptureWindow : TrayWindow
 {
     private readonly TaskEditor editor;
 
@@ -431,8 +384,7 @@ internal sealed class CaptureWindow : Window
     private Border CreateHeader(NoteTheme theme, string title, string icon)
     {
         var caption = new DockPanel { Height = 46, Margin = new Thickness(14, 0, 8, 0) };
-        var close = Ui.Button("关闭" + title + "窗口", Close, "close");
-        close.VerticalAlignment = VerticalAlignment.Center;
+        var close = Ui.CaptionClose("关闭" + title + "窗口", Close);
         DockPanel.SetDock(close, Dock.Right);
         caption.Children.Add(close);
 

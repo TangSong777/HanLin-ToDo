@@ -1,7 +1,4 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -23,90 +20,21 @@ internal sealed partial class TextNoteView
         return TextNoteContentCodec.Capture(editor.Text, editor.Attachments);
     }
 
-    private void ReplaceSelection(string text)
-    {
-        var range = editor.SelectedRange();
-        editor.Document.Replace(range.Start, range.End - range.Start, range.Close + text + range.Open);
-        editor.Select(range.Start + range.Close.Length + text.Length, 0);
-        editor.TextArea.Caret.BringCaretToView();
-    }
+    private void ReplaceSelection(string text) => editor.ReplaceRange(editor.SelectedRange(), text);
 
     private void Wrap(string left, string? right = null)
     {
-        right ??= left;
-        if (editor.IsReadOnly) return;
         if (Keyboard.FocusedElement is NoteTableCell cell && editor.IsKeyboardFocusWithin)
         {
-            cell.Format(left);
+            if (!editor.IsReadOnly) cell.Format(left);
             return;
         }
-        int start = editor.SelectionStart, end = start + editor.SelectionLength;
-        bool backwards = editor.CaretOffset == start;
-        var doc = editor.Document;
-        if (start == end)
-        {
-            doc.Insert(start, left + right);
-            editor.Select(start + left.Length, 0);
-            FocusEditor();
-            return;
-        }
-
-        // Work on the content of each line, leaving list indentation and block syntax intact.
-        var spans = new List<(int Start, int End, bool Wrapped)>();
-        for (var line = doc.GetLineByOffset(start); line != null && line.Offset < end; line = line.NextLine)
-        {
-            if (!editor.CanFormat(line)) continue;
-            string value = doc.GetText(line);
-            int prefix = Regex.Match(value, @"^\s*(?:(?:#{1,6}|>|[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)?").Length;
-            int a = Math.Max(start, line.Offset + prefix);
-            int b = Math.Min(end, line.EndOffset);
-            while (a < b && char.IsWhiteSpace(doc.GetCharAt(a))) a++;
-            while (b > a && char.IsWhiteSpace(doc.GetCharAt(b - 1))) b--;
-            if (a >= b) continue;
-            bool At(int offset, string marker) => offset >= line.Offset && offset + marker.Length <= line.EndOffset &&
-                doc.GetText(offset, marker.Length) == marker;
-            bool startsInside = At(a - left.Length, left);
-            bool endsInside = At(b, right);
-            bool includesLeft = !startsInside && At(a, left) && !(left == "*" && At(a, "**"));
-            bool includesRight = !endsInside && At(b - right.Length, right) && !(left == "*" && At(b - 2, "**"));
-            if (includesLeft && (endsInside || includesRight)) a += left.Length;
-            if (includesRight && (startsInside || includesLeft)) b -= right.Length;
-            if (a >= b) continue;
-            bool wrapped = At(a - left.Length, left) && At(b, right);
-            if (left == "*" && At(a - 2, "**") && At(b, "**") && !At(a - 3, "***"))
-                wrapped = false;
-            spans.Add((a, b, wrapped));
-        }
-        if (spans.Count == 0) return;
-        bool remove = spans.All(span => span.Wrapped);
-        int first = spans[0].Start, last = spans[^1].End;
-        using (doc.RunUpdate())
-        {
-            foreach (var span in spans.AsEnumerable().Reverse())
-            {
-                if (!remove && span.Wrapped) continue;
-                int sign = remove ? -1 : 1;
-                if (remove)
-                {
-                    doc.Remove(span.End, right.Length);
-                    doc.Remove(span.Start - left.Length, left.Length);
-                }
-                else
-                {
-                    doc.Insert(span.End, right);
-                    doc.Insert(span.Start, left);
-                }
-                if (span == spans[0]) first += sign * left.Length;
-                last += sign * (left.Length + (span == spans[^1] ? 0 : right.Length));
-            }
-        }
-        if (backwards) editor.SelectRange(last, first);
-        else editor.SelectRange(first, last);
-        FocusEditor();
+        editor.ToggleInline(left, right ?? left);
     }
 
     private void ToggleSource()
     {
+        editor.CloseFormula();
         editor.ExpandAll();
         editor.SourceMode = !editor.SourceMode;
         if (!editor.SourceMode) editor.RestorePreviewSelection();
@@ -121,21 +49,28 @@ internal sealed partial class TextNoteView
     {
         editor.FileOpenRequested += OpenPart;
         editor.FileMenuRequested += (part, edit, args) => ShowAttachmentMenu(editor.TextArea, part, edit, args);
-        var menu = SetupEditMenu(editor.TextArea);
-        var copy = new MenuItem { Header = Ui.Text("复制为 Markdown"), Style = (Style)FindResource("SoftMenuItem") };
-        copy.Click += (_, _) =>
+        var menu = Ui.SetupEditMenu(editor.TextArea);
+        menu.Items.Add(Ui.MenuEntry("复制为 Markdown", "markdown", () =>
         {
             try { CopySelection(markdown: true); }
             catch (System.Runtime.InteropServices.ExternalException) { ShowNotice("剪贴板正忙"); }
-        };
-        menu.Items.Add(copy);
-        menu.Items.Add(BlockItem("插入引用", () => Choose("文档")));
-        menu.Items.Add(BlockItem("块操作", () => Choose("命令")));
+        }));
+        menu.Items.Add(Ui.MenuEntry("行内公式", "math", () => editor.InsertFormula(false), "Ctrl+M"));
+        menu.Items.Add(Ui.MenuEntry("公式块", "math-block", () => editor.InsertFormula(true), "Ctrl+Alt+M"));
+        menu.Items.Add(Ui.MenuEntry("插入链接或引用", "link", () => Choose("文档"), "Ctrl+K"));
+        menu.Items.Add(Ui.MenuEntry("块操作", "blocks", () => Choose("命令"), "Ctrl+/"));
         AddThemeItems(menu, separate: true);
         SetupClipboard();
+        editor.TextArea.Caret.PositionChanged += (_, _) => editor.CancelTypingStyle();
+        editor.PreviewMouseDown += (_, _) => editor.CancelTypingStyle();
         editor.TextArea.TextEntering += (_, args) =>
         {
-            if (editor.SourceMode || editor.IsReadOnly || editor.SelectionLength == 0 || args.Text.Length == 0) return;
+            if (editor.SourceMode || editor.IsReadOnly || args.Text.Length == 0) return;
+            if (editor.SelectionLength == 0)
+            {
+                if (editor.InsertStyledText(args.Text)) args.Handled = true;
+                return;
+            }
             var range = editor.SelectedRange();
             if (range.Close.Length == 0 && range.Open.Length == 0 &&
                 range.Start == editor.SelectionStart && range.End == editor.SelectionStart + editor.SelectionLength) return;
@@ -144,34 +79,71 @@ internal sealed partial class TextNoteView
         };
         editor.PreviewKeyDown += (_, args) =>
         {
-            if (composing || args.Key is Key.ImeProcessed or Key.DeadCharProcessed) return;
-            if (HandleBlockKey(args) || editor.HandleCellKey(args)) return;
-            if (Keyboard.Modifiers == ModifierKeys.None)
+            if (args.Handled || composing || args.Key is Key.ImeProcessed or Key.DeadCharProcessed) return;
+            var key = args.Key == Key.System ? args.SystemKey : args.Key;
+            var mods = Keyboard.Modifiers;
+            if (NoteTableCell.From(args.OriginalSource) is not null)
             {
-                if (args.Key == Key.Enter && !editor.SourceMode && editor.ContinueList())
-                    args.Handled = true;
-                else if (args.Key == Key.Escape && editor.SourceMode)
+                if (mods == ModifierKeys.Control && key == Key.K)
                 {
-                    ToggleSource();
+                    Choose("文档");
                     args.Handled = true;
+                    return;
                 }
-                else if (args.Key is Key.Back or Key.Delete && !editor.IsReadOnly && editor.SelectionLength > 0)
+                if (mods == ModifierKeys.Control && key == Key.M)
                 {
-                    ReplaceSelection("");
+                    editor.InsertFormula(false);
                     args.Handled = true;
+                    return;
                 }
-                return;
+                if (editor.HandleCellKey(args)) return;
             }
-            if (Keyboard.Modifiers != ModifierKeys.Control) return;
-            switch (args.Key)
-            {
-                case Key.B: Wrap("**"); break;
-                case Key.I: Wrap("*"); break;
-                case Key.U: Wrap("<u>", "</u>"); break;
-                case Key.E: ToggleSource(); break;
-                default: return;
-            }
-            args.Handled = true;
+            if (ExecuteKey(key, mods)) args.Handled = true;
         };
+    }
+
+    private bool ExecuteKey(Key key, ModifierKeys mods)
+    {
+        const ModifierKeys ctrl = ModifierKeys.Control;
+        const ModifierKeys shift = ctrl | ModifierKeys.Shift;
+        const ModifierKeys alt = ctrl | ModifierKeys.Alt;
+        if ((mods == ctrl && key == Key.E) || (mods == ModifierKeys.None && key == Key.Escape && editor.SourceMode))
+        {
+            editor.CancelTypingStyle();
+            ToggleSource();
+            return true;
+        }
+        if (mods == ModifierKeys.None && key == Key.Escape && editor.CancelTypingStyle()) return true;
+        if (HandleBlockKey(key, mods)) return true;
+        if (editor.SourceMode && key == Key.M) return false;
+        if (editor.IsReadOnly) return false;
+        if (mods == ModifierKeys.None)
+        {
+            if (key is Key.Left or Key.Right) return editor.EnterAdjacentMath(key == Key.Left);
+            if (key == Key.Enter && !editor.SourceMode) return editor.EnterParagraph();
+            if (key is not (Key.Back or Key.Delete)) return false;
+            if (editor.SelectionLength == 0) return editor.DeleteObject(key == Key.Back);
+            ReplaceSelection("");
+            return true;
+        }
+        switch (mods, key)
+        {
+            case (ctrl, Key.B): Wrap("**"); break;
+            case (ctrl, Key.I): Wrap("*"); break;
+            case (ctrl, Key.U): Wrap("<u>", "</u>"); break;
+            case (ctrl, Key.G): Wrap("`"); break;
+            case (ctrl, Key.H): Wrap("^"); break;
+            case (ctrl, Key.J): Wrap("~"); break;
+            case (ctrl, Key.Oem5): return editor.ClearInline();
+            case (ModifierKeys.Alt, Key.D): Wrap("=="); break;
+            case (shift, Key.S or Key.X): Wrap("~~"); break;
+            case (ctrl, Key.M): editor.InsertFormula(false); break;
+            case (alt, Key.M): editor.InsertFormula(true); break;
+            case (shift, Key.Z):
+                if (editor.CanRedo && CanReplayMove(true)) editor.Redo();
+                break;
+            default: return false;
+        }
+        return true;
     }
 }

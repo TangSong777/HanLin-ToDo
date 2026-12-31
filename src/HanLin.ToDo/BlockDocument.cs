@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 using ICSharpCode.AvalonEdit.Document;
 
 namespace HanLin.ToDo;
@@ -14,7 +13,7 @@ internal sealed record BlockKey(Guid Id, Guid[]? Aliases = null, bool Continuati
     internal IEnumerable<Guid> Ids => (Aliases ?? []).Prepend(Id);
 }
 
-internal enum BlockKind { Paragraph, Heading, List, Task, Quote, Code, Table, Divider, Attachment }
+internal enum BlockKind { Paragraph, Heading, List, Task, Quote, Code, Formula, Table, Divider, Attachment }
 
 internal sealed record NoteBlock(Guid Id, BlockKind Kind, int First, int Last, int Level, int Start, int End)
 {
@@ -173,21 +172,26 @@ internal sealed class BlockDocument
         blocks = null;
     }
 
-    private static readonly Regex ListPrefix = new(@"^(\s*)(?:[-+*]|\d+[.)])\s+(?<check>\[[ xX]\]\s+)?");
     private List<NoteBlock> Build()
     {
         var markup = parse();
-        var result = new List<NoteBlock>();
+        string source = document.Text;
+        var result = new List<NoteBlock>(document.LineCount);
         for (int n = 1; n <= document.LineCount; n++)
         {
             int first = n, level = 0;
             var line = document.GetLineByNumber(n);
-            var text = document.GetText(line);
+            var text = source.AsSpan(line.Offset, line.Length);
             BlockKind kind;
             if (markup.Tables.TryGetValue(n, out var row))
             {
                 kind = BlockKind.Table;
                 n += row.Table.Count;
+            }
+            else if (markup.MathBlocks.TryGetValue(n, out int mathEnd))
+            {
+                kind = BlockKind.Formula;
+                n = mathEnd;
             }
             else if (markup.Fences.TryGetValue(n, out int last))
             {
@@ -196,20 +200,22 @@ internal sealed class BlockDocument
             }
             else if (markup.IsCodeLine(n)) kind = BlockKind.Code;
             else if (markup.Headings.TryGetValue(n, out level)) kind = BlockKind.Heading;
-            else if (ListPrefix.Match(text) is { Success: true } list)
+            else if (!text.IsEmpty && (char.IsWhiteSpace(text[0]) || char.IsDigit(text[0]) ||
+                text[0] is '-' or '+' or '*') && MarkdownEditorCore.Prefix.Match(text.ToString()) is { Success: true } list &&
+                list.Groups["list"].Success)
             {
-                kind = list.Groups["check"].Success ? BlockKind.Task : BlockKind.List;
-                level = list.Groups[1].Length;
+                kind = list.Groups["task"].Success ? BlockKind.Task : BlockKind.List;
+                level = list.Groups["indent"].Length;
             }
-            else if (text.TrimStart().StartsWith('>')) kind = BlockKind.Quote;
+            else if (text.TrimStart() is ['>', ..]) kind = BlockKind.Quote;
             else if (text.Trim() is "---" or "***" or "___") kind = BlockKind.Divider;
-            else if (TextNoteAttachmentCatalog.Token.IsMatch(text)) kind = BlockKind.Attachment;
+            else if (text.Contains('\uE000') && TextNoteAttachmentCatalog.Token.IsMatch(text)) kind = BlockKind.Attachment;
             else kind = BlockKind.Paragraph;
-            if (kind is not (BlockKind.Table or BlockKind.Code))
+            if (kind is not (BlockKind.Table or BlockKind.Code or BlockKind.Formula))
                 while (n < keys.Length && keys[n].Continuation && !markup.Tables.ContainsKey(n+1) &&
-                    !markup.Fences.ContainsKey(n+1)) n++;
+                    !markup.Fences.ContainsKey(n+1) && !markup.MathBlocks.ContainsKey(n+1)) n++;
             result.Add(new NoteBlock(keys[first-1].Id, kind, first, n, level, line.Offset,
-                document.GetLineByNumber(n).EndOffset));
+                n == first ? line.EndOffset : document.GetLineByNumber(n).EndOffset));
         }
         return result;
     }

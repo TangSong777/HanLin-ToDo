@@ -18,15 +18,29 @@ if ($stagingPath.TrimEnd('\', '/') -eq $outputPath.TrimEnd('\', '/')) {
     throw 'Use a staging directory separate from the installed executable.'
 }
 
+$tempRoot = [IO.Path]::GetTempPath()
+$buildName = 'HanLin-ToDo-build-' + [Guid]::NewGuid().ToString('N')
+$artifacts = New-Item -ItemType Directory -Path (Join-Path $tempRoot $buildName)
+# Keep ReadyToRun assemblies directly mappable. Inno Setup compresses the download.
 $publishArgs = @(
     'publish', $project, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true'
-    '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true'
-    '-p:EnableCompressionInSingleFile=true', '-p:DebugType=none', '-p:DebugSymbols=false'
-    '-warnaserror', '--nologo', '-o', $stagingPath
+    '-p:PublishSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true', '-p:PublishReadyToRun=true'
+    '-p:EnableCompressionInSingleFile=false', '-p:DebugType=none', '-p:DebugSymbols=false'
+    '-warnaserror', '--nologo', '--artifacts-path', $artifacts.FullName, '-o', $stagingPath
 )
-& $DotNet @publishArgs
-if ($LASTEXITCODE -ne 0) {
-    throw "dotnet publish failed with exit code $LASTEXITCODE."
+try {
+    & $DotNet @publishArgs
+    if ($LASTEXITCODE -ne 0) {
+        throw "dotnet publish failed with exit code $LASTEXITCODE."
+    }
+}
+finally {
+    $owned = Get-Item -LiteralPath $artifacts.FullName -Force
+    if ($owned.Parent.FullName -ieq (Resolve-Path -LiteralPath $tempRoot).Path.TrimEnd('\') -and
+        $owned.Name -ceq $buildName -and !($owned.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+        !(Get-ChildItem -LiteralPath $owned.FullName -Recurse -Force -Attributes ReparsePoint)) {
+        Remove-Item -LiteralPath $owned.FullName -Recurse -Force
+    }
 }
 
 $packedExe = Join-Path $stagingPath 'HanLin-ToDo.exe'
@@ -39,40 +53,27 @@ $sourceRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $localUpdater = Join-Path $sourceRoot 'Update-HanLin.ps1'
 $desktopTarget = Join-Path (Split-Path -Parent $sourceRoot) 'HanLin-ToDo'
 if ((Test-Path -LiteralPath $localUpdater -PathType Leaf) -and $outputPath.TrimEnd('\','/') -ieq $desktopTarget) {
-    & $localUpdater -App ToDo -BuiltPath $packedExe -SkipLaunch:$SkipLaunch
+    $expected = (Get-FileHash -LiteralPath $packedExe).Hash
+    & $localUpdater -App ToDo -BuiltPath $packedExe -ExpectedSha256 $expected -SkipLaunch:$SkipLaunch
     return
 }
 
 $processName = 'HanLin-ToDo'
-$running = @(Get-Process -Name $processName -ErrorAction SilentlyContinue)
-if ($running.Count -gt 0) {
-    $running | Stop-Process -Force -ErrorAction SilentlyContinue
-    for ($i = 0; $i -lt 40; $i++) {
-        if (@(Get-Process -Name $processName -ErrorAction SilentlyContinue).Count -eq 0) { break }
-        Start-Sleep -Milliseconds 250
-    }
-}
+$destination = Join-Path $outputPath 'HanLin-ToDo.exe'
+$running = Get-Process -Name $processName -ErrorAction SilentlyContinue | Where-Object Path -EQ $destination
+if ($running) { throw "Close the running target before updating: $destination" }
 
 $packedHash = (Get-FileHash -LiteralPath $packedExe -Algorithm SHA256).Hash
 [void][IO.Directory]::CreateDirectory($outputPath)
-$destination = Join-Path $outputPath 'HanLin-ToDo.exe'
 $tempExe = Join-Path $outputPath ('.hanlin-publish-' + [Guid]::NewGuid().ToString('N') + '.tmp')
+$previous = $tempExe + '.previous'
 try {
     [IO.File]::Copy($packedExe, $tempExe)
     if ((Get-FileHash -LiteralPath $tempExe -Algorithm SHA256).Hash -ne $packedHash) {
         throw 'The staged executable checksum does not match the build.'
     }
     if ([IO.File]::Exists($destination)) {
-        try {
-            [IO.File]::Replace($tempExe, $destination, [NullString]::Value)
-        }
-        catch [IO.IOException], [UnauthorizedAccessException] {
-            if (-not [IO.File]::Exists($tempExe)) { throw }
-            $versionName = 'HanLin-ToDo-{0:yyyyMMdd-HHmmss-fff}.exe' -f (Get-Date)
-            $destination = Join-Path $outputPath $versionName
-            [IO.File]::Move($tempExe, $destination)
-            Write-Warning "The existing executable could not be replaced. Published $versionName."
-        }
+        [IO.File]::Replace($tempExe, $destination, $previous)
     }
     else {
         [IO.File]::Move($tempExe, $destination)
@@ -84,10 +85,19 @@ finally {
     }
 }
 
-$installedHash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
-if ($installedHash -ne $packedHash) {
-    throw 'The installed executable checksum does not match the build.'
+try {
+    $installedHash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
+    if ($installedHash -ne $packedHash) {
+        throw 'The installed executable checksum does not match the build.'
+    }
 }
+catch {
+    if ([IO.File]::Exists($previous)) {
+        [IO.File]::Replace($previous, $destination, [NullString]::Value)
+    }
+    throw
+}
+[IO.File]::Delete($previous)
 if (-not $SkipLaunch) {
     Start-Process -FilePath $destination
 }

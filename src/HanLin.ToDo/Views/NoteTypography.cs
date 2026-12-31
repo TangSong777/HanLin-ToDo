@@ -1,6 +1,25 @@
 using System;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using HanLin.Base;
 
 namespace HanLin.ToDo;
+
+internal readonly record struct NoteSpacing(int LineGap, int ParagraphGap);
+
+internal sealed record NoteHeading(Typeface Typeface, double Size, double Height)
+{
+    public double Baseline => Typeface.FontFamily.Baseline * Size;
+
+    public void Apply(TextBlock text)
+    {
+        text.FontSize = Size;
+        text.FontFamily = Typeface.FontFamily;
+        text.FontWeight = Typeface.Weight;
+        text.BaselineOffset = Baseline;
+    }
+}
 
 // Preferences store 96-DPI logical sizes. Resolve each type size once, before WPF measures the glyphs.
 internal readonly record struct NoteTypography(int Size, int Scale, double Dpi)
@@ -13,15 +32,42 @@ internal readonly record struct NoteTypography(int Size, int Scale, double Dpi)
     public double Detail => At(Math.Max(9, Points(Size) - 2.25));
     public double Summary => At(Math.Max(8.25, Points(Size) - 3));
 
-    public double Heading(string level) => At(Points(Size) + (level switch
+    public static FontFamily ReadingFont(int size, int lineGap)
     {
-        "h1" => 9,
-        "h2" => 6.75,
-        "h3" => 4.5,
-        "h4" => 3,
-        "h5" => 1.5,
-        _ => 0
-    }));
+        var face = Ui.Resolve(NoteFonts.SimSun);
+        double extra = (double)lineGap / size;
+        var family = WithMetrics(face, face.LineSpacing + extra, face.Baseline + extra / 2);
+        family.FamilyMaps.Insert(0, new FontFamilyMap
+        {
+            Unicode = "0020-007E,00A0-024F,1E00-1EFF",
+            Target = "Times New Roman"
+        });
+        return family;
+    }
+
+    public NoteHeading Heading(string level)
+    {
+        // HanLin-Base document sizes use the window scale independently of body preferences.
+        var (size, height) = NoteResources.Heading(level);
+        double em = At(Points(size));
+        double line = At(Points(height));
+        var face = Ui.Resolve(NoteFonts.SourceHanSans);
+        // Round the two font metrics before splitting the leading, as in a CSS
+        // line box. Leave the odd pixel below the baseline at each device DPI.
+        double pixels = Math.Round(em * Dpi);
+        double ascent = Math.Round(face.Baseline * pixels);
+        double descent = Math.Round((face.LineSpacing - face.Baseline) * pixels);
+        double baseline = Math.Floor((Math.Round(line * Dpi) + ascent - descent) / 2);
+        var family = WithMetrics(face, line / em, baseline / pixels);
+        return new(new Typeface(family, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal), em, line);
+    }
+
+    private static FontFamily WithMetrics(FontFamily face, double spacing, double baseline)
+    {
+        var family = new FontFamily { LineSpacing = spacing, Baseline = baseline };
+        family.FamilyMaps.Add(new FontFamilyMap { Target = face.Source });
+        return family;
+    }
 
     public double At(double points)
     {

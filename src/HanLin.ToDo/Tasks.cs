@@ -169,38 +169,15 @@ internal sealed partial class TaskFile(string path)
 
     public string Path { get; } = path;
 
-    private ((DateTime Stamp, long Length)? Active, (DateTime Stamp, long Length)? Archived, bool Pending) lastSeen;
-    private int quietChecks;
-    private bool hasReadStamp;
     private TodoSnapshot? parsedSnapshot;
 
-    // The two-second poll skips unchanged files, with a read every minute for
-    // file systems that can report identical metadata for different contents.
-    public TodoSnapshot? Reload(TodoSnapshot current)
+    // A replace can preserve both timestamp and size. Read the notified file
+    // under the workspace lock and reuse the parsed snapshot for identical text.
+    public TodoSnapshot Reload(TodoSnapshot current, bool verifyArchive = true)
     {
-        bool checkContents = ++quietChecks >= 30;
-        // Invalidate the observation until the metadata check or a stable read succeeds.
-        bool hadStamp = hasReadStamp;
-        hasReadStamp = false;
-        var stamp = GetStamp();
-        if (hadStamp && !checkContents && stamp == lastSeen)
-        {
-            hasReadStamp = true;
-            return null;
-        }
-
-        var next = ReadAndArchive(current);
-        if (stamp != GetStamp())
-            return null;
-
-        lastSeen = stamp;
-        hasReadStamp = true;
-        quietChecks = 0;
-        return next;
+        if (verifyArchive) InvalidateArchiveCache();
+        return ReadAndArchive(current);
     }
-
-    private ((DateTime Stamp, long Length)? Active, (DateTime Stamp, long Length)? Archived, bool Pending) GetStamp() =>
-        (GetFileStamp(Path), GetFileStamp(ArchivePath), File.Exists(JournalPath));
 
     private static (DateTime Stamp, long Length)? GetFileStamp(string path)
     {

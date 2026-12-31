@@ -49,6 +49,7 @@ internal sealed partial class DesktopSurface : IDisposable
 
     public event Action? CloseRequested;
     public NotePlacement? DisplayPlacement { get; private set; }
+    public bool VisibilityRequested { get; private set; }
 
     public DesktopSurface(DesktopNoteView view, NotePreferences preferences, Func<IReadOnlyList<PlacementUpdate>, bool> savePlacements,
         Guid? textNoteId = null,
@@ -155,6 +156,7 @@ internal sealed partial class DesktopSurface : IDisposable
     {
         if (disposed)
             return;
+        VisibilityRequested = visible;
         if (!visible)
             FinishBeforeHiding();
 
@@ -372,9 +374,12 @@ internal sealed partial class DesktopSurface : IDisposable
 
     private IntPtr NoteMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (message == Native.CloseMessage && CloseRequested is { } close)
+        if (message == Native.CloseMessage && !disposed)
         {
-            view.Dispatcher.BeginInvoke(close);
+            // Only individual notes have a close action. Destroying just the
+            // main HWND would leave a running tray app with a missing task list.
+            if (CloseRequested is { } close)
+                view.Dispatcher.BeginInvoke(close);
             handled = true;
             return IntPtr.Zero;
         }
@@ -387,7 +392,10 @@ internal sealed partial class DesktopSurface : IDisposable
         if (message == Native.WindowPosChanging)
         {
             var change = Marshal.PtrToStructure<Native.WindowPos>(lParam);
-            if ((change.Flags & Native.NoZOrder) == 0)
+            bool visibilityFiltered = !disposed && source is { IsDisposed: false } host && host.Handle == window
+                && change.ConstrainVisibility(VisibilityRequested);
+            bool reorder = (change.Flags & Native.NoZOrder) == 0;
+            if (reorder)
             {
                 if (pendingZOrder != 0)
                 {
@@ -409,8 +417,9 @@ internal sealed partial class DesktopSurface : IDisposable
                     else
                         change.InsertAfter = Native.BottomWindow;
                 }
-                Marshal.StructureToPtr(change, lParam, false);
             }
+            if (visibilityFiltered || reorder)
+                Marshal.StructureToPtr(change, lParam, false);
         }
         if (message == Native.WindowPosChanged && registeredHandle != IntPtr.Zero)
         {
@@ -427,7 +436,7 @@ internal sealed partial class DesktopSurface : IDisposable
             handled = true;
             return new IntPtr(Native.ActivateAndDeliver);
         }
-        if (message == Native.SysCommand && (wParam.ToInt64() & 0xFFF0) == Native.MinimizeCommand)
+        if (Native.HandleMinimize(window, message, wParam))
         {
             handled = true;
             return IntPtr.Zero;
@@ -897,7 +906,26 @@ internal static partial class Native
     public const int WindowPosChanged = 0x0047;
     public const int NcCalcSize = 0x0083;
     public const int SysCommand = 0x0112;
-    public const int MinimizeCommand = 0xF020;
+    private const int MinimizeCommand = 0xF020;
+    private const int SizeMessage = 0x0005;
+    private const int SizeMinimized = 1;
+    private const int ShowNoActivate = 4;
+
+    public static bool HandleMinimize(IntPtr window, int message, IntPtr command)
+    {
+        if (message == SysCommand && (command.ToInt64() & 0xFFF0) == MinimizeCommand)
+            return true;
+
+        // Direct ShowWindow calls bypass WM_SYSCOMMAND. Finish WM_SIZE first,
+        // then restore before queued layout and docking can use minimized bounds.
+        if (message == SizeMessage && command == SizeMinimized && HwndSource.FromHwnd(window) is { } source)
+            source.Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() =>
+            {
+                if (!source.IsDisposed && IsIconic(window))
+                    RestoreWindow(window, ShowNoActivate);
+            }));
+        return false;
+    }
 
     public static IntPtr DesktopHost()
     {
@@ -963,6 +991,16 @@ internal static partial class Native
         public int Width;
         public int Height;
         public uint Flags;
+
+        // Shell owner and desktop transitions can request visibility changes even with SWP_NOZORDER.
+        public bool ConstrainVisibility(bool visible)
+        {
+            uint blocked = visible ? HideWindow : ShowWindow;
+            if ((Flags & blocked) == 0)
+                return false;
+            Flags &= ~blocked;
+            return true;
+        }
     }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
@@ -978,7 +1016,16 @@ internal static partial class Native
     public static extern bool IsWindowVisible(IntPtr window);
 
     [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr window);
+
+    [DllImport("user32.dll", EntryPoint = "ShowWindow")]
+    private static extern bool RestoreWindow(IntPtr window, int command);
+
+    [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr window);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern bool SetWindowText(IntPtr window, string text);

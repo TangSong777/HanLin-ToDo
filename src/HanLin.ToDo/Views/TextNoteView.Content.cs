@@ -4,6 +4,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -17,8 +19,6 @@ namespace HanLin.ToDo;
 
 internal sealed partial class TextNoteView
 {
-    private const int MaxImageBytes = 20 * 1024 * 1024;
-
     private static IEnumerable<TextNotePart> CaptureInlines(InlineCollection inlines)
     {
         foreach (var item in inlines)
@@ -64,23 +64,53 @@ internal sealed partial class TextNoteView
             try
             {
                 var image = CreateImage(part);
-                image.MouseLeftButtonDown += (_, args) =>
-                {
-                    if (args.ClickCount == 2)
-                        OpenPart(part);
-                    args.Handled = true;
-                };
                 BindAttachmentMenu(image, part, edit);
                 return image;
             }
-            catch (Exception ex) when (ex is IOException or FormatException or NotSupportedException or ArgumentException)
+            catch (Exception ex) when (NoteImage.LoadFailed(ex))
             {
-                return Ui.Text("图像无法显示", 12, "MutedBrush");
+                var fallback = Ui.Text("图像无法显示", 12, "MutedBrush");
+                BindAttachmentMenu(fallback, part, edit);
+                return fallback;
             }
         }
         var link = editor.LinkLabel(part.Text, part.Path!, () => OpenPart(part));
+        if (!editor.SourceMode && part.Path is { } path && NoteImage.Supports(path))
+        {
+            var host = new Border { Child = link, Cursor = Cursors.Hand };
+            BindAttachmentMenu(host, part, edit);
+            _ = PreviewFileImage(host, part, path);
+            return host;
+        }
         BindAttachmentMenu(link, part, edit);
         return link;
+    }
+
+    // AvalonEdit can recreate the same line repeatedly during a resize. Share
+    // in-flight reads and keep decoded pixels only while a view uses them.
+    private readonly Dictionary<string, Task<BitmapImage?>> loadingImages = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, WeakReference<BitmapImage>> fileImages = new(StringComparer.OrdinalIgnoreCase);
+
+    private async Task PreviewFileImage(Border host, TextNotePart part, string path)
+    {
+        if (fileImages.TryGetValue(path, out var weak) && weak.TryGetTarget(out var cached))
+        {
+            host.Child = CreateImage(part, cached);
+            return;
+        }
+        if (!loadingImages.TryGetValue(path, out var read))
+            loadingImages[path] = read = Task.Run(() => NoteImage.ReadFile(path));
+        var bitmap = await read.ConfigureAwait(false);
+        // The first layout can run before WPF installs its synchronization context.
+        // A completed read can only replace its own placeholder, never document text.
+        await Dispatcher.InvokeAsync(() =>
+        {
+            if (loadingImages.GetValueOrDefault(path) == read) loadingImages.Remove(path);
+            if (bitmap == null || disconnected) return;
+            if (fileImages.Count >= 96) fileImages.Remove(fileImages.Keys.First());
+            fileImages[path] = new(bitmap);
+            host.Child = CreateImage(part, bitmap);
+        });
     }
 
     private void BindAttachmentMenu(FrameworkElement target, TextNotePart part, Action<string?> edit)
@@ -102,18 +132,11 @@ internal sealed partial class TextNoteView
     private ContextMenu CreateAttachmentMenu(TextNotePart part, Action<string?> edit)
     {
         var menu = new ContextMenu { Style = (Style)Application.Current.FindResource("SoftMenu") };
-        MenuItem Item(string label, Action action)
-        {
-            var item = new MenuItem { Header = Ui.Text(label), Style = (Style)Application.Current.FindResource("SoftMenuItem") };
-            item.AutomationName(label);
-            item.Click += (_, _) => action();
-            return item;
-        }
-        menu.Items.Add(Item("用默认应用打开", () => OpenPart(part)));
+        menu.Items.Add(Ui.MenuEntry("用默认应用打开", "open", () => OpenPart(part)));
         if (part.Path is { } path)
         {
-            menu.Items.Add(Item("打开所在文件夹", () => OpenContainingFolder(path)));
-            menu.Items.Add(Item("复制文件路径", () =>
+            menu.Items.Add(Ui.MenuEntry("打开所在文件夹", "folder", () => OpenContainingFolder(path)));
+            menu.Items.Add(Ui.MenuEntry("复制文件路径", "copy", () =>
             {
                 try { Clipboard.SetText(path); }
                 catch (System.Runtime.InteropServices.ExternalException) { ShowNotice("剪贴板正忙"); }
@@ -124,7 +147,9 @@ internal sealed partial class TextNoteView
         {
             if (part.Image == null)
                 menu.Items.Add(LinkEditItem(part.Text, edit));
-            menu.Items.Add(Item(part.Image == null ? "移除快捷方式" : "移除图像", () => edit(null)));
+            menu.Items.Add(part.Image == null
+                ? Ui.MenuEntry("移除快捷方式", "unlink", () => edit(null))
+                : Ui.MenuEntry("移除图像", "trash", () => edit(null)));
         }
         return menu;
     }
@@ -132,8 +157,7 @@ internal sealed partial class TextNoteView
     private static MenuItem LinkEditItem(string label, Action<string> edit)
     {
         const string title = "编辑显示文字";
-        var item = new MenuItem { Header = Ui.Text(title), Style = (Style)Application.Current.FindResource("SoftMenuItem") };
-        item.AutomationName(title);
+        var item = Ui.MenuEntry(title, "pencil");
         item.Click += (_, _) =>
         {
             if (ConfirmDialog.EditLinkLabel(label) is { } value) edit(value);
@@ -190,38 +214,64 @@ internal sealed partial class TextNoteView
         try
         {
             using var source = File.OpenRead(chooser.FileName);
-            if (source.Length is <= 0 or > MaxImageBytes)
+            if (source.Length is <= 0 or > NoteImage.MaxBytes)
             {
                 ShowNotice("请选择不超过 20 MB 的图像。");
                 return;
             }
             byte[] bytes = new byte[(int)source.Length];
             source.ReadExactly(bytes);
-            var part = new TextNotePart(Path.GetFileName(chooser.FileName), Image: bytes);
-            ReplaceSelection(Attach(part));
+            InsertImage(Path.GetFileName(chooser.FileName), bytes);
             FocusEditor();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or NotSupportedException)
+        catch (Exception ex) when (NoteImage.LoadFailed(ex))
         {
             ShowNotice("无法读取图像。");
         }
     }
 
-    private Image CreateImage(TextNotePart part)
+    private void InsertImage(string name, byte[] bytes)
     {
-        using var stream = new MemoryStream(part.Image!, writable: false);
-        var source = new BitmapImage();
-        source.BeginInit();
-        source.StreamSource = stream;
-        source.CacheOption = BitmapCacheOption.OnLoad;
-        source.DecodePixelWidth = 480;
-        source.EndInit();
-        source.Freeze();
+        if (bytes.Length is 0 or > NoteImage.MaxBytes)
+        {
+            ShowNotice("请选择不超过 20 MB 的图像。");
+            return;
+        }
+        // Validate before replacing the selection. Retain the original bytes for saving and opening.
+        Bitmap(bytes);
+        ReplaceSelection(Attach(new TextNotePart(name, Image: bytes)));
+    }
+
+    private readonly ConditionalWeakTable<byte[], WeakReference<BitmapImage>> bitmaps = new();
+
+    private BitmapImage Bitmap(byte[] bytes)
+    {
+        if (bitmaps.TryGetValue(bytes, out var cached) && cached.TryGetTarget(out var bitmap))
+            return bitmap;
+        using var stream = new MemoryStream(bytes, writable: false);
+        var source = NoteImage.Decode(stream);
+        bitmaps.AddOrUpdate(bytes, new(source));
+        return source;
+    }
+
+    private Image CreateImage(TextNotePart part, BitmapImage? preview = null)
+    {
         var image = new Image
         {
-            Source = source, Tag = part, MaxWidth = 220, MaxHeight = 150,
-            Stretch = Stretch.Uniform, Cursor = Cursors.Hand, ToolTip = part.Text
+            Source = preview ?? Bitmap(part.Image!), Tag = part,
+            Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Cursor = Cursors.Hand, ToolTip = part.Path ?? part.Text
         };
+        image.MouseLeftButtonDown += (_, args) =>
+        {
+            if (args.ClickCount == 2) OpenPart(part);
+            args.Handled = true;
+        };
+        image.SetBinding(FrameworkElement.MaxWidthProperty, new System.Windows.Data.Binding(nameof(ActualWidth))
+        {
+            Source = editor.TextArea.TextView
+        });
         image.AutomationName(part.Text);
         return image;
     }
@@ -234,7 +284,7 @@ internal sealed partial class TextNoteView
             if (part.Image is { } bytes)
             {
                 var extension = Path.GetExtension(part.Text).ToLowerInvariant();
-                if (extension is not (".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp" or ".tif" or ".tiff" or ".ico"))
+                if (!NoteImage.Supports(part.Text))
                 {
                     ShowNotice("这个图像格式无法交给默认应用打开。");
                     return;

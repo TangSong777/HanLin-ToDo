@@ -45,6 +45,38 @@ internal sealed class NoteTableCell : RichTextBox
         }
     }
 
+    internal static InlineUIContainer MathInline(TextNoteEditor editor, NoteFormula formula, TextPointer? at = null)
+    {
+        InlineUIContainer? inline = null;
+        var view = editor.FormulaView(formula, () => From(inline)?.EditMath(inline));
+        inline = at == null ? new InlineUIContainer(view) : new InlineUIContainer(view, at);
+        inline.Tag = formula;
+        return inline;
+    }
+
+    internal bool MoveRowUp() => IsKeyboardFocusWithin && owner.EditTable(this, Key.Up, ModifierKeys.Alt | ModifierKeys.Shift);
+
+    internal void EditMath(InlineUIContainer? existing = null)
+    {
+        if (IsReadOnly || !IsLoaded || Line.IsDeleted) return;
+        var version = owner.Document.Version;
+        var range = existing == null ? new TextRange(Selection.Start, Selection.End)
+            : new TextRange(existing.ElementStart, existing.ElementEnd);
+        var original = existing?.Tag as NoteFormula;
+        var source = original?.Body ?? range.Text.TrimEnd('\r', '\n');
+        owner.ShowFormulaEditor(false, source, this, text =>
+        {
+            if (version != owner.Document.Version || !IsLoaded || Line.IsDeleted || IsReadOnly) return;
+            using (DeclareChangeBlock())
+            {
+                range.Text = "";
+                string open = original?.Open ?? "$", close = original?.Close ?? "$";
+                var result = MathInline(owner, new NoteFormula(0, open + text + close, open, close), range.Start);
+                CaretPosition = result.ElementEnd.GetInsertionPosition(LogicalDirection.Forward);
+            }
+        });
+    }
+
     internal void RefreshReferences()
     {
         for (var p = Document.ContentStart; p != null; p = p.GetNextContextPosition(LogicalDirection.Forward))
@@ -89,7 +121,7 @@ internal sealed class NoteTableCell : RichTextBox
             if (substituting) return;
             if (args.Changes.Any(change => change.AddedLength > 0))
             {
-                RenderEmoji();
+                RenderObjects();
                 FitLinks();
             }
             editor.WriteCell(this, args.UndoAction == UndoAction.Merge);
@@ -164,13 +196,15 @@ internal sealed class NoteTableCell : RichTextBox
         double width = Math.Max(1, ActualWidth - Padding.Left - Padding.Right - 6);
         for (var p = Document.ContentStart; p != null; p = p.GetNextContextPosition(LogicalDirection.Forward))
         {
+            if (p.GetAdjacentElement(LogicalDirection.Forward) is InlineUIContainer { Tag: NoteFormula, Child: FrameworkElement math })
+                math.MaxWidth = width;
             if (p.GetPointerContext(LogicalDirection.Forward) == TextPointerContext.ElementStart &&
                 p.GetAdjacentElement(LogicalDirection.Forward) is InlineUIContainer { Tag: Link, Child: TextBlock text })
                 text.MaxWidth = width;
         }
     }
 
-    private void RenderEmoji()
+    private void RenderObjects()
     {
         // Replace only complete sequences, from right to left so offsets remain valid.
         // WPF leaves a backward-gravity caret before newly inserted inline objects.
@@ -180,7 +214,23 @@ internal sealed class NoteTableCell : RichTextBox
             for (var p = Document.ContentStart; p != null; p = p.GetNextContextPosition(LogicalDirection.Forward))
             {
                 if (p.GetPointerContext(LogicalDirection.Forward) != TextPointerContext.Text ||
-                    p.Parent is not Run run || run.Tag is CodeInline) continue;
+                    p.Parent is not Run run || run.Tag is CodeInline || run.Parent is Span { Tag: "`" }) continue;
+                string text = run.Text;
+                // Convert complete formulas before escaping the cell for a pipe
+                // table. Otherwise the cell serializer doubles TeX backslashes.
+                if (text.Contains('$') || text.Contains(@"\)") || text.Contains(@"\]"))
+                {
+                    var math = new NoteMarkup(new TextDocument(text)).Formulas;
+                    foreach (var item in math.AsEnumerable().Reverse())
+                    {
+                        var left = run.ContentStart.GetPositionAtOffset(item.Start);
+                        var right = left.GetPositionAtOffset(item.Raw.Length);
+                        bool follows = CaretPosition.CompareTo(right) == 0;
+                        new TextRange(left, right).Text = "";
+                        var value = MathInline(owner, item, left);
+                        if (follows) CaretPosition = value.ElementEnd.GetInsertionPosition(LogicalDirection.Forward);
+                    }
+                }
                 var matches = Emoji.Wpf.EmojiData.MatchOne.Matches(run.Text);
                 foreach (Match match in matches.Reverse())
                 {
@@ -207,12 +257,22 @@ internal sealed class NoteTableCell : RichTextBox
     private void PrepareMenu()
     {
         if (ContextMenu != null) return;
-        var menu = TextNoteView.SetupEditMenu(this);
+        var menu = Ui.SetupEditMenu(this);
         if (!IsReadOnly) owner.AddTableActions(this, menu);
     }
 
     private void OnCommand(object sender, ExecutedRoutedEventArgs args)
     {
+        if (args.Command == EditingCommands.ToggleBold && !IsReadOnly && !Selection.IsEmpty)
+        {
+            // Native ToggleBold follows the first character. A mixed range
+            // returns UnsetValue and should be made uniformly bold first.
+            args.Handled = true;
+            bool remove = Selection.GetPropertyValue(TextElement.FontWeightProperty) is FontWeight value &&
+                value >= FontWeights.Bold;
+            Selection.ApplyPropertyValue(TextElement.FontWeightProperty, remove ? FontWeight : FontWeights.Bold);
+            return;
+        }
         if (args.Command == ApplicationCommands.Paste && !IsReadOnly)
         {
             try
@@ -256,6 +316,7 @@ internal sealed class NoteTableCell : RichTextBox
             string? label = inline switch
             {
                 EmojiInline emoji => emoji.Text,
+                { Tag: NoteFormula formula } => formula.Raw,
                 { Tag: Link link } => copyAddresses ? NoteMarkdown.LocalPath(link.Url) ?? link.Url : link.Label,
                 { Tag: Reference reference } => owner.Workspace.ReferenceLabel(reference.Url, reference.Fallback),
                 _ => null
@@ -287,6 +348,18 @@ internal sealed class NoteTableCell : RichTextBox
         }
     }
 
+    internal void InsertLink(string label, string url, string source)
+    {
+        if (!IsLoaded || Line.IsDeleted || IsReadOnly) return;
+        Focus();
+        using (DeclareChangeBlock())
+        {
+            Selection.Text = "";
+            var inline = new Link(url, label, source).Create(owner, CaretPosition);
+            CaretPosition = inline.ElementEnd.GetInsertionPosition(LogicalDirection.Forward);
+        }
+    }
+
     internal void InsertReference(NoteResult item)
     {
         if (!IsLoaded || Line.IsDeleted || IsReadOnly) return;
@@ -302,6 +375,72 @@ internal sealed class NoteTableCell : RichTextBox
             var inline = reference.Create(owner, anchor);
             CaretPosition = inline.ElementEnd.GetInsertionPosition(LogicalDirection.Forward);
         }
+    }
+
+    internal bool FormatSelection(Key key, ModifierKeys mods)
+    {
+        const ModifierKeys ctrl = ModifierKeys.Control;
+        var marker = (mods, key) switch
+        {
+            (ctrl, Key.G) => "`",
+            (ctrl, Key.H) => "^",
+            (ctrl, Key.J) => "~",
+            (ctrl | ModifierKeys.Shift, Key.S or Key.X) => "~~",
+            (ModifierKeys.Alt, Key.D) => "==",
+            _ => null
+        };
+        if (marker == null) return false;
+        if (IsReadOnly || Selection.IsEmpty) return true;
+        // Work with the existing inlines, never flatten an attachment, hyperlink
+        // or formula to TextRange.Text. Trim the final paragraph boundary added
+        // by SelectAll so a single-cell selection is still a single paragraph.
+        var start = Selection.Start.GetInsertionPosition(LogicalDirection.Forward);
+        var end = Selection.End.GetInsertionPosition(LogicalDirection.Backward);
+        if (start.Paragraph != end.Paragraph || start.CompareTo(end) >= 0) return true;
+        if (start.GetPointerContext(LogicalDirection.Forward) != TextPointerContext.Text)
+            start = start.GetNextInsertionPosition(LogicalDirection.Forward)?.GetPositionAtOffset(-1) ?? start;
+        if (end.GetPointerContext(LogicalDirection.Backward) != TextPointerContext.Text)
+            end = end.GetNextInsertionPosition(LogicalDirection.Backward)?.GetPositionAtOffset(1) ?? end;
+        if (start.Parent is not Run first || end.Parent is not Run last || first.Parent != last.Parent) return true;
+        if (first.Parent is Span existing && existing.Tag is string style && style == marker &&
+            start.CompareTo(first.ContentStart) == 0 && end.CompareTo(last.ContentEnd) == 0 &&
+            first.PreviousInline == null && last.NextInline == null)
+        {
+            using (DeclareChangeBlock())
+            {
+                var siblings = existing.SiblingInlines!;
+                foreach (var item in existing.Inlines.ToArray())
+                {
+                    existing.Inlines.Remove(item);
+                    siblings.InsertBefore(existing, item);
+                }
+                siblings.Remove(existing);
+                Selection.Select(first.ContentStart, last.ContentEnd);
+            }
+            return true;
+        }
+        if (first == last && first.Tag is CodeInline && marker == "`" &&
+            start.CompareTo(first.ContentStart) == 0 && end.CompareTo(first.ContentEnd) == 0)
+        {
+            using (DeclareChangeBlock())
+            {
+                first.Tag = null;
+                first.ClearValue(TextElement.BackgroundProperty);
+            }
+            owner.WriteCell(this, false);
+            return true;
+        }
+        if (first.Tag is CodeInline || last.Tag is CodeInline || first.Parent is Span { Tag: NoteLink or "`" }) return true;
+        if (marker == "`" && (first != last || Selection.Text.Contains('`'))) return true;
+        using (DeclareChangeBlock())
+        {
+            var wrap = new Span(start, end) { Tag = marker };
+            if (marker == "~~") wrap.TextDecorations = TextDecorations.Strikethrough;
+            else if (marker is "^" or "~") wrap.BaselineAlignment = marker == "^" ? BaselineAlignment.Superscript : BaselineAlignment.Subscript;
+            else wrap.SetResourceReference(TextElement.BackgroundProperty, marker == "==" ? "TintBrush" : "NoteInlineBrush");
+            Selection.Select(wrap.ContentStart, wrap.ContentEnd);
+        }
+        return true;
     }
 
     internal void Format(string marker)
@@ -323,6 +462,11 @@ internal sealed class NoteTableCell : RichTextBox
         var result = new StringBuilder();
         foreach (var inline in inlines)
         {
+            if (inline.Tag is NoteFormula formula)
+            {
+                result.Append(formula.Raw);
+                continue;
+            }
             if (inline.Tag is Link shortcut)
             {
                 result.Append(shortcut.Source);
@@ -347,9 +491,18 @@ internal sealed class NoteTableCell : RichTextBox
             {
                 var inner = WriteInlines(span.Inlines, inLink || span.Tag is NoteLink);
                 if (inner.Length == 0) continue;
+                if (span.Tag is string marker)
+                {
+                    if (marker == "`")
+                    {
+                        inner = new TextRange(span.ContentStart, span.ContentEnd).Text;
+                        while (inner.Contains(marker)) marker += "`";
+                    }
+                    inner = marker + inner + marker;
+                }
                 if (span.Tag is NoteLink link)
                     inner = link.Prefix + inner + link.Suffix;
-                if (span.TextDecorations == TextDecorations.Strikethrough) inner = "~~" + inner + "~~";
+                if (span.Tag == null && span.TextDecorations == TextDecorations.Strikethrough) inner = "~~" + inner + "~~";
                 result.Append(inner);
                 continue;
             }

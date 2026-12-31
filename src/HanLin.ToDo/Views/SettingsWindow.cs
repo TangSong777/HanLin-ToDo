@@ -4,17 +4,21 @@ using System.IO;
 using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
+using HanLin.Base;
 
 namespace HanLin.ToDo;
 
-internal sealed class SettingsWindow : Window
+internal sealed class SettingsWindow : TrayWindow
 {
     private readonly TextBox accent;
     private readonly TextBox surface;
@@ -38,8 +42,8 @@ internal sealed class SettingsWindow : Window
     private int displayedWidth;
     private int displayedHeight;
     private int displayedScale;
-    internal int? PreviewGap { get; private set; }
-    internal event Action<int?>? LineGapChanged;
+    internal NoteSpacing? PreviewSpacing { get; private set; }
+    internal event Action<NoteSpacing?>? SpacingChanged;
 
     public SettingsWindow(NotePreferences preferences, bool startWithWindows, string currentDirectory, string? defaultDirectory,
         Action openTasks, Action openFolder, Func<NotePreferences, bool, string, string?> save,
@@ -50,8 +54,8 @@ internal sealed class SettingsWindow : Window
         Ui.ConfigureText(this);
         Title = "寒淋待办 · 设置";
         Icon = Ui.AppIcon();
-        Width = 600;
-        Height = 454;
+        Width = Metrics.SizeSettingsW;
+        Height = Metrics.SizeSettingsH;
         ResizeMode = ResizeMode.NoResize;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -60,9 +64,7 @@ internal sealed class SettingsWindow : Window
         FontFamily = new FontFamily("Microsoft YaHei UI");
         FontSize = 13;
         SetResourceReference(TextElement.ForegroundProperty, "InkBrush");
-        var frame = new DockPanel
-        {
-        };
+        var frame = new DockPanel();
         frame.SetResourceReference(Panel.BackgroundProperty, "SettingsCanvasBrush");
         Content = SettingsChrome.Frame(frame);
         // 点击空白处时释放键盘焦点，避免焦点描线停留在按钮上。
@@ -71,7 +73,7 @@ internal sealed class SettingsWindow : Window
         var header = SettingsChrome.Header(this, "设置", Close);
         DockPanel.SetDock(header, Dock.Top);
         frame.Children.Add(header);
-        var tabs = new TabControl { Margin = new Thickness(20, 12, 20, 0) };
+        var tabs = new TabControl { Margin = new Thickness(Metrics.SpaceGutter, Metrics.SpaceMd, Metrics.SpaceGutter, 0) };
         tabs.SetResourceReference(StyleProperty, "SettingsTabs");
         tabs.AutomationName("设置分类");
         var general = SectionContent();
@@ -85,7 +87,7 @@ internal sealed class SettingsWindow : Window
         tabs.SizeChanged += (_, args) =>
         {
             if (!args.WidthChanged) return;
-            double tabWidth = Math.Clamp(args.NewSize.Width / tabs.Items.Count - 4, 1, 72);
+            double tabWidth = Math.Clamp(args.NewSize.Width / tabs.Items.Count - Metrics.SpaceXs, 1, Metrics.SizeTabW);
             foreach (TabItem tab in tabs.Items)
                 tab.Width = tabWidth;
         };
@@ -94,9 +96,9 @@ internal sealed class SettingsWindow : Window
         displayedScale = theme.Scale;
         var typography = SettingsChrome.Group(appearance, "字体和间距");
         var geometry = SettingsChrome.Group(appearance, "尺寸和比例");
-        var dimensions = TwoColumns();
-        width = AddDimension(dimensions, "宽度（DIP）", theme.Width, 0);
-        height = AddDimension(dimensions, "高度（DIP）", theme.Height, 2);
+        var dimensions = FieldRow();
+        width = AddDimension(dimensions, "宽度（DIP）", theme.Width);
+        height = AddDimension(dimensions, "高度（DIP）", theme.Height);
         geometry.Children.Add(dimensions);
         zoom = Scale(geometry, "界面比例", theme.Scale, NoteTheme.MinimumScale, NoteTheme.MaximumScale, "%", 5);
         sizeLockHint.Margin = new Thickness(0, 5, 0, 0);
@@ -105,38 +107,52 @@ internal sealed class SettingsWindow : Window
         FollowWindowGeometry(preferences);
 
         var colors = SettingsChrome.Group(appearance, "配色");
-        var modes = TwoColumns();
-        colorMode = AddFont(modes, "界面主题", (int)theme.ColorMode, 0, "与系统保持一致", "明亮", "暗黑");
+        var modes = FieldRow();
+        colorMode = AddPicker(modes, "界面主题", (int)theme.ColorMode, null, "与系统保持一致", "明亮", "暗黑");
         colors.Children.Add(modes);
-        var colorRow = TwoColumns();
-        accent = ColorField(colorRow, "主色", theme.Accent, 0);
-        surface = ColorField(colorRow, "底色", theme.Surface, 2);
+        var colorRow = FieldRow();
+        accent = ColorField(colorRow, "主色", theme.Accent);
+        surface = ColorField(colorRow, "底色", theme.Surface);
         colors.Children.Add(colorRow);
-        var typefaces = TwoColumns();
+        var typefaces = FieldRow();
         string yueHei = Ui.HasYueHei ? "悦黑常规体" : "悦黑常规体（本机未安装）";
         string hanSans = Ui.HasSourceHanSans ? "思源黑体" : "思源黑体（本机未安装）";
-        font = AddFont(typefaces, "正文字体", FontIndex(theme.Font), 0, "微软雅黑", "宋体", yueHei, hanSans);
-        titleFont = AddFont(typefaces, "标题字体", TitleIndex(theme.TitleFont), 2, "微软雅黑", "宋体", yueHei, hanSans);
+        FontFamily[] families = [Ui.Resolve(NoteFonts.YaHei), Ui.Resolve(NoteFonts.SimSun),
+            Ui.Resolve(NoteFonts.YueHei), Ui.Resolve(NoteFonts.SourceHanSans)];
+        string[] options = ["微软雅黑", "宋体", yueHei, hanSans];
+        font = AddPicker(typefaces, "清单字体", FontIndex(theme.Font), families, options);
+        titleFont = AddPicker(typefaces, "标题栏字体", TitleIndex(theme.TitleFont), families, options);
         typography.Children.Add(typefaces);
-        size = Scale(typography, "正文字号", theme.Size, 13, 22, " 磅", format: NoteTypography.Points);
-        var gap = Scale(typography, "便签行距", theme.LineGap, 0, NoteTheme.MaximumLineGap, " px");
-        var sample = Ui.Text("今天的阅读笔记\n把想法记下来，留给明天。", brush: "InkBrush");
-        sample.Margin = new Thickness(80, 4, 0, 3);
+        size = Scale(typography, "正文字号", theme.Size,
+            Metrics.SettingsSizeMin, Metrics.SettingsSizeMax, " 磅", format: NoteTypography.Points);
+        var gap = Scale(typography, "段内行距", theme.LineGap,
+            Metrics.SettingsLineGapMin, Metrics.SettingsLineGapMax, " px");
+        var paragraphGap = Scale(typography, "段落间距", theme.ParagraphGap,
+            Metrics.SettingsParagraphGapMin, Metrics.SettingsParagraphGapMax, " px");
+        gap.ToolTip = "自动折行或按 Shift+Enter 换行时的额外行距";
+        paragraphGap.ToolTip = "按 Enter 新起一段时，在段内行距上增加的留白";
+        var sample = Ui.Text("窗前有一棵树，四季常青。\n阳光透过树叶，落在书页上。", brush: "InkBrush");
+        var nextParagraph = Ui.Text("新的一天。 A new day.", brush: "InkBrush");
+        sample.TextWrapping = nextParagraph.TextWrapping = TextWrapping.Wrap;
+        sample.Margin = new Thickness(80, Metrics.SpaceXs, 0, 0);
         typography.Children.Add(sample);
+        typography.Children.Add(nextParagraph);
         void UpdateSample()
         {
-            sample.FontFamily = TextNoteEditor.CreateReadingFont(Ui.Resolve(SelectedBodyFont), (int)size.Value, (int)gap.Value);
-            sample.FontSize = size.Value;
+            sample.FontFamily = nextParagraph.FontFamily = NoteTypography.ReadingFont((int)size.Value, (int)gap.Value);
+            sample.FontSize = nextParagraph.FontSize = size.Value;
+            nextParagraph.Margin = new Thickness(80, paragraphGap.Value, 0, 3);
         }
         UpdateSample();
-        font.SelectionChanged += UpdateSample;
         size.ValueChanged += (_, _) => UpdateSample();
-        gap.ValueChanged += (_, _) =>
+        gap.ValueChanged += UpdateSpacing;
+        paragraphGap.ValueChanged += UpdateSpacing;
+        void UpdateSpacing(object sender, RoutedPropertyChangedEventArgs<double> args)
         {
             UpdateSample();
-            PreviewGap = (int)gap.Value;
-            LineGapChanged?.Invoke(PreviewGap);
-        };
+            PreviewSpacing = new NoteSpacing((int)gap.Value, (int)paragraphGap.Value);
+            SpacingChanged?.Invoke(PreviewSpacing);
+        }
         radius = Scale(typography, "圆角", theme.Radius, 0, 24, " px");
         padding = Scale(typography, "清单行留白", theme.Padding, 2, 14, " px");
 
@@ -152,6 +168,8 @@ internal sealed class SettingsWindow : Window
         var dataActions = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
         dataActions.Children.Add(Ui.Button("打开数据文件夹", openFolder));
         dataActions.Children.Add(Ui.Button("打开任务文件", openTasks));
+        foreach (Button action in dataActions.Children)
+            action.MinHeight = Metrics.SizeButtonH;
         Button? cleanButton = null;
         cleanButton = Ui.Button("清理未引用附件", async () =>
         {
@@ -185,6 +203,7 @@ internal sealed class SettingsWindow : Window
         });
         storage.Children.Add(dataActions);
         var maintenance = SettingsChrome.Group(data, "附件维护");
+        cleanButton.MinHeight = Metrics.SizeButtonH;
         cleanButton.HorizontalAlignment = HorizontalAlignment.Left;
         maintenance.Children.Add(cleanButton);
         var product = SettingsChrome.Group(about, "寒淋待办");
@@ -214,9 +233,9 @@ internal sealed class SettingsWindow : Window
         var buttons = new StackPanel();
         var saveButtons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = Ui.Button("取消", Close);
-        cancel.MinWidth = 84;
-        cancel.Height = 36;
-        cancel.Margin = new Thickness(0, 0, 8, 0);
+        cancel.MinWidth = Metrics.SizeButtonW;
+        cancel.Height = Metrics.SizeButtonH;
+        cancel.Margin = new Thickness(0, 0, Metrics.SpaceSm, 0);
         cancel.SetResourceReference(Control.BorderBrushProperty, "EdgeBrush");
         saveButtons.Children.Add(cancel);
         var apply = Ui.Button("保存", () =>
@@ -238,6 +257,7 @@ internal sealed class SettingsWindow : Window
                 ColorMode = (NoteColorMode)colorMode.SelectedIndex,
                 Font = SelectedBodyFont,
                 LineGap = (int)gap.Value,
+                ParagraphGap = (int)paragraphGap.Value,
                 TitleFont = titleFont.SelectedIndex switch
                 {
                     1 => NoteTitleFont.SimSun,
@@ -278,12 +298,15 @@ internal sealed class SettingsWindow : Window
             input.BringIntoView();
         }
         apply.IsDefault = true;
-        apply.MinWidth = 84;
-        apply.Height = 36;
+        apply.MinWidth = Metrics.SizeButtonW;
+        apply.Height = Metrics.SizeButtonH;
         saveButtons.Children.Add(apply);
         buttons.Children.Add(message);
         buttons.Children.Add(saveButtons);
         var footer = SettingsChrome.Footer(buttons);
+        // DockPanel must measure the footer before its fill child, but Tab visits it last.
+        KeyboardNavigation.SetTabNavigation(footer, KeyboardNavigationMode.Local);
+        tabs.TabIndex = 0;
         DockPanel.SetDock(footer, Dock.Bottom);
         frame.Children.Add(footer);
         frame.Children.Add(tabs);
@@ -300,8 +323,8 @@ internal sealed class SettingsWindow : Window
             Native.NoSize | Native.NoZOrder | Native.NoActivate);
         uint dpi = Native.GetDpiForWindow(hwnd);
         double scale = dpi == 0 ? 1 : dpi / 96.0;
-        Width = Math.Min(600, Math.Max(1, work.Width / scale - 24));
-        Height = Math.Min(454, Math.Max(1, work.Height / scale - 24));
+        Width = Math.Min(Metrics.SizeSettingsW, Math.Max(1, work.Width / scale - 24));
+        Height = Math.Min(Metrics.SizeSettingsH, Math.Max(1, work.Height / scale - 24));
         int width = (int)Math.Round(Width * scale);
         int height = (int)Math.Round(Height * scale);
         Native.SetWindowPos(hwnd, IntPtr.Zero, work.Left + (work.Width - width) / 2,
@@ -335,11 +358,13 @@ internal sealed class SettingsWindow : Window
         var scroll = new ScrollViewer
         {
             Content = fields,
+            IsTabStop = false,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
         scroll.SetResourceReference(StyleProperty, "NoteScroll");
         var item = new TabItem { Header = name, Content = scroll };
+        item.AutomationName(name);
         item.SetResourceReference(StyleProperty, "SettingsTab");
         tabs.Items.Add(item);
     }
@@ -349,13 +374,13 @@ internal sealed class SettingsWindow : Window
         var input = Ui.Input("数据文件夹", currentDirectory);
         input.IsReadOnly = defaultDirectory is null;
         input.ToolTip = "存放 todo.md 的文件夹";
-        var row = new DockPanel();
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new());
+        row.Children.Add(input);
         if (defaultDirectory is not null)
         {
-            var reset = Ui.Button("默认", () => input.Text = defaultDirectory);
-            reset.ToolTip = "使用 EXE 旁的 data 文件夹";
-            DockPanel.SetDock(reset, Dock.Right);
-            row.Children.Add(reset);
+            row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             var choose = Ui.Button("选择…", () =>
             {
                 var dialog = new OpenFolderDialog { Title = "选择工作目录" };
@@ -364,10 +389,13 @@ internal sealed class SettingsWindow : Window
                 if (dialog.ShowDialog(this) == true)
                     input.Text = dialog.FolderName;
             });
-            DockPanel.SetDock(choose, Dock.Right);
+            Grid.SetColumn(choose, 1);
             row.Children.Add(choose);
+            var reset = Ui.Button("默认", () => input.Text = defaultDirectory);
+            reset.ToolTip = "使用 EXE 旁的 data 文件夹";
+            Grid.SetColumn(reset, 2);
+            row.Children.Add(reset);
         }
-        row.Children.Add(input);
         data.Children.Add(row);
         var help = Ui.Text(defaultDirectory is null ? "由启动参数指定。"
             : "已有 todo.md 时直接读取，否则复制当前任务文件和可用的附件副本。", 12, "MutedBrush");
@@ -394,44 +422,43 @@ internal sealed class SettingsWindow : Window
         sizeLockHint.Visibility = locked ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private static Grid TwoColumns()
+    private static UniformGrid FieldRow()
     {
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new() { Width = new GridLength(12) });
-        grid.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
-        return grid;
+        // Leave a half gutter on each field and align the outside edges with the card.
+        double inset = Metrics.SpaceMd / 2.0;
+        var fields = new UniformGrid { Columns = 2, Margin = new Thickness(-inset, 0, -inset, 0) };
+        fields.SizeChanged += (_, args) =>
+        {
+            if (args.WidthChanged)
+                fields.Columns = args.NewSize.Width - Metrics.SpaceMd < Metrics.SizeFormStack ? 1 : 2;
+        };
+        return fields;
     }
 
-    private static FontPicker AddFont(Grid group, string label, int index, int column, params string[] options)
+    private static void AddField(Panel group, string label, FrameworkElement control)
     {
-        var stack = new StackPanel();
+        double inset = Metrics.SpaceMd / 2.0;
+        var stack = new StackPanel { Margin = new Thickness(inset, 0, inset, Metrics.SpaceXs) };
         stack.Children.Add(Ui.Text(label, 13, "MutedBrush"));
-        var families = new[]
-        {
-            new FontFamily(NoteFonts.YaHei),
-            new FontFamily(NoteFonts.SimSun),
-            Ui.Resolve(NoteFonts.YueHei),
-            Ui.Resolve(NoteFonts.SourceHanSans)
-        };
-        var picker = new FontPicker(options, families, index) { Margin = new Thickness(0, 3, 0, 0) };
-        picker.AutomationName(label);
-        stack.Children.Add(picker);
-        Grid.SetColumn(stack, column);
+        control.Margin = new Thickness(0, 3, 0, 0);
+        stack.Children.Add(control);
         group.Children.Add(stack);
+    }
+
+    private static FontPicker AddPicker(Panel group, string label, int index,
+        FontFamily[]? families, params string[] options)
+    {
+        var picker = new FontPicker(options, families, index);
+        picker.AutomationName(label);
+        AddField(group, label, picker);
         return picker;
     }
 
-    private static TextBox AddDimension(Grid group, string label, int value, int column)
+    private static TextBox AddDimension(Panel group, string label, int value)
     {
-        var stack = new StackPanel();
-        stack.Children.Add(Ui.Text(label, 13, "MutedBrush"));
         var input = Ui.Input(label, DimensionText(value));
         input.MaxLength = 5;
-        input.Margin = new Thickness(0, 3, 0, 0);
-        stack.Children.Add(input);
-        Grid.SetColumn(stack, column);
-        group.Children.Add(stack);
+        AddField(group, label, input);
         return input;
     }
 
@@ -471,25 +498,26 @@ internal sealed class SettingsWindow : Window
         int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out dimension)
         && dimension is > 0 and <= NoteTheme.MaximumDimension;
 
-    private void ShowError(string text)
+    private void ShowError(string text) => ShowMessage(text, "OverdueBrush", AutomationLiveSetting.Assertive);
+
+    private void ShowInfo(string text) => ShowMessage(text, "InkBrush", AutomationLiveSetting.Polite);
+
+    private void ShowMessage(string text, string brush, AutomationLiveSetting priority)
     {
-        message.SetResourceReference(TextBlock.ForegroundProperty, "OverdueBrush");
+        message.SetResourceReference(TextBlock.ForegroundProperty, brush);
+        AutomationProperties.SetLiveSetting(message, priority);
         message.Text = text;
         message.Visibility = Visibility.Visible;
         message.BringIntoView();
+        if (AutomationPeer.ListenerExists(AutomationEvents.LiveRegionChanged))
+            UIElementAutomationPeer.CreatePeerForElement(message)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 
-    private void ShowInfo(string text)
+    private TextBox ColorField(Panel group, string label, string value)
     {
-        message.SetResourceReference(TextBlock.ForegroundProperty, "InkBrush");
-        message.Text = text;
-        message.Visibility = Visibility.Visible;
-        message.BringIntoView();
-    }
-
-    private TextBox ColorField(Grid group, string label, string value, int column)
-    {
-        var row = new DockPanel { Margin = new Thickness(0, 3, 0, 0) };
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new());
+        row.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         var input = Ui.Input(label, value);
         input.MaxLength = 7;
         var chip = Ui.Button("选择" + label, () =>
@@ -509,14 +537,10 @@ internal sealed class SettingsWindow : Window
         }
         input.TextChanged += (_, _) => UpdateChip();
         UpdateChip();
-        DockPanel.SetDock(chip, Dock.Right);
-        row.Children.Add(chip);
+        Grid.SetColumn(chip, 1);
         row.Children.Add(input);
-        var field = new StackPanel();
-        field.Children.Add(Ui.Text(label, 13, "MutedBrush"));
-        field.Children.Add(row);
-        Grid.SetColumn(field, column);
-        group.Children.Add(field);
+        row.Children.Add(chip);
+        AddField(group, label, row);
         return input;
     }
 
@@ -542,7 +566,12 @@ internal sealed class SettingsWindow : Window
             TickFrequency = step, IsSnapToTickEnabled = true, SmallChange = step
         };
         slider.SetResourceReference(StyleProperty, "SettingsSlider");
-        slider.ValueChanged += (_, _) => amount.Text = Display(slider.Value);
+        AutomationProperties.SetItemStatus(slider, amount.Text);
+        slider.ValueChanged += (_, _) =>
+        {
+            amount.Text = Display(slider.Value);
+            AutomationProperties.SetItemStatus(slider, amount.Text);
+        };
         slider.AutomationName(label);
         row.Children.Add(slider);
         fields.Children.Add(row);

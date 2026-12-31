@@ -151,8 +151,8 @@ public partial class App
             if (next.Signature != displayLayout.Signature)
             {
                 var previous = CaptureDisplayPositions();
-                var visible = textNotes.Where(entry => windowsVisible && entry.Value.Visible).Select(entry => entry.Key).ToHashSet();
-                if (windowsVisible)
+                var visible = textNotes.Where(entry => entry.Value.Surface.VisibilityRequested).Select(entry => entry.Key).ToHashSet();
+                if (preferences.WindowsVisible)
                     visible.Add(Guid.Empty);
                 var positions = RestoreDisplayPositions(next, previous, visible, displayLayout);
                 var saved = StoreDisplayPositions(preferences, displayLayout, previous);

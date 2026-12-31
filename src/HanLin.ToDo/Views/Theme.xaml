@@ -40,7 +40,7 @@
 
   <Style x:Key="SoftButton" TargetType="Button">
     <Setter Property="Padding" Value="10,5"/>
-    <Setter Property="MinHeight" Value="29"/>
+    <Setter Property="MinHeight" Value="30"/>
     <Setter Property="Background" Value="Transparent"/>
     <Setter Property="BorderBrush" Value="Transparent"/>
     <Setter Property="BorderThickness" Value="1"/>
@@ -57,7 +57,7 @@
             <Border x:Name="Press" CornerRadius="7" Background="{DynamicResource PressBrush}" Opacity="0" IsHitTestVisible="False"/>
             <ContentPresenter x:Name="Caption" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                               VerticalAlignment="{TemplateBinding VerticalContentAlignment}" Margin="{TemplateBinding Padding}"/>
-            <Border x:Name="FocusRing" CornerRadius="7" BorderThickness="1" BorderBrush="Transparent" IsHitTestVisible="False"/>
+            <Border x:Name="FocusRing" CornerRadius="7" BorderThickness="2" BorderBrush="Transparent" IsHitTestVisible="False"/>
           </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
@@ -80,7 +80,12 @@
             <Trigger Property="IsPressed" Value="True">
               <Setter TargetName="Press" Property="Opacity" Value="1"/>
             </Trigger>
+            <Trigger Property="IsEnabled" Value="True">
+              <Setter Property="Cursor" Value="Hand"/>
+            </Trigger>
             <Trigger Property="IsEnabled" Value="False">
+              <Setter TargetName="Hover" Property="Opacity" Value="0"/>
+              <Setter TargetName="Press" Property="Opacity" Value="0"/>
               <Setter TargetName="Caption" Property="Opacity" Value="0.5"/>
             </Trigger>
           </ControlTemplate.Triggers>
@@ -117,8 +122,8 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="TabItem">
-          <Border x:Name="Chip" Height="32" Padding="8,0" CornerRadius="7"
-                  Background="Transparent" BorderThickness="1">
+          <Border x:Name="Chip" Height="32" Padding="7,0" CornerRadius="7"
+                  Background="Transparent" BorderThickness="2">
             <ContentPresenter ContentSource="Header" HorizontalAlignment="Center" VerticalAlignment="Center"/>
           </Border>
           <ControlTemplate.Triggers>
@@ -188,6 +193,7 @@
   </Style>
   <Style x:Key="SettingsCheck" TargetType="CheckBox">
     <Setter Property="MinHeight" Value="32"/>
+    <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
     <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
     <Setter Property="Template">
@@ -221,6 +227,7 @@
               <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource OverdueBrush}"/>
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
+              <Setter Property="Cursor" Value="Arrow"/>
               <Setter Property="Opacity" Value="0.5"/>
             </Trigger>
           </ControlTemplate.Triggers>
@@ -235,6 +242,9 @@
       <Trigger Property="IsMouseOver" Value="True">
         <Setter Property="Background" Value="{DynamicResource RowHoverBrush}"/>
       </Trigger>
+      <Trigger Property="IsKeyboardFocusWithin" Value="True">
+        <Setter Property="Background" Value="{DynamicResource TintBrush}"/>
+      </Trigger>
     </Style.Triggers>
   </Style>
   <Style x:Key="SoftTextNoteOpen" TargetType="Button">
@@ -244,7 +254,7 @@
         <ControlTemplate TargetType="Button">
           <Grid Background="Transparent">
             <ContentPresenter VerticalAlignment="Center"/>
-            <Border x:Name="FocusRing" CornerRadius="5" BorderThickness="1" IsHitTestVisible="False"/>
+            <Border x:Name="FocusRing" CornerRadius="5" BorderThickness="2" IsHitTestVisible="False"/>
           </Grid>
           <ControlTemplate.Triggers>
             <Trigger Property="IsKeyboardFocused" Value="True">
@@ -298,20 +308,32 @@
     <Setter Property="BorderBrush" Value="{DynamicResource EdgeBrush}"/>
     <Setter Property="BorderThickness" Value="1"/>
     <Setter Property="Padding" Value="7,4"/>
-    <Setter Property="MinHeight" Value="28"/>
+    <Setter Property="MinHeight" Value="32"/>
     <Setter Property="VerticalContentAlignment" Value="Center"/>
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="TextBox">
-          <Border x:Name="Chrome" CornerRadius="5" Background="{TemplateBinding Background}"
-                  BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
-            <!-- TextBoxBase applies its padding and scroll settings to the content host. -->
-            <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
-                          SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
-          </Border>
+          <Grid>
+            <Border CornerRadius="5" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+              <!-- TextBoxBase applies its padding and scroll settings to the content host. -->
+              <ScrollViewer x:Name="PART_ContentHost" Focusable="False"
+                            SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}"/>
+            </Border>
+            <Border x:Name="FocusRing" Visibility="Hidden" IsHitTestVisible="False" CornerRadius="5"
+                    BorderThickness="2" BorderBrush="{DynamicResource AccentBrush}"/>
+          </Grid>
           <ControlTemplate.Triggers>
-            <Trigger Property="IsKeyboardFocusWithin" Value="True">
-              <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+            <MultiTrigger>
+              <MultiTrigger.Conditions>
+                <Condition Property="IsKeyboardFocusWithin" Value="True"/>
+                <Condition Property="BorderThickness" Value="1"/>
+              </MultiTrigger.Conditions>
+              <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
+            </MultiTrigger>
+            <Trigger Property="IsEnabled" Value="False">
+              <Setter Property="Opacity" Value="0.52"/>
+              <Setter Property="Cursor" Value="Arrow"/>
             </Trigger>
           </ControlTemplate.Triggers>
         </ControlTemplate>
@@ -387,7 +409,8 @@
     </Setter>
   </Style>
   <Style x:Key="SettingsSlider" TargetType="Slider">
-    <Setter Property="Height" Value="24"/>
+    <Setter Property="Height" Value="32"/>
+    <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="SnapsToDevicePixels" Value="True"/>
     <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
     <Setter Property="Template">
@@ -403,13 +426,13 @@
                 <RepeatButton Command="Slider.DecreaseLarge" Style="{StaticResource ScrollTrackButton}"/>
               </Track.DecreaseRepeatButton>
               <Track.Thumb>
-                <Thumb x:Name="Grip" Width="14" Height="14" VerticalAlignment="Center"
+                <Thumb x:Name="Grip" Width="16" Height="16" VerticalAlignment="Center"
                        Background="{DynamicResource AccentBrush}" BorderBrush="{DynamicResource OverdueBrush}"
                        BorderThickness="1">
                   <Thumb.Template>
                     <ControlTemplate TargetType="Thumb">
                       <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                              BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="7"/>
+                              BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8"/>
                     </ControlTemplate>
                   </Thumb.Template>
                 </Thumb>
@@ -434,6 +457,7 @@
               <Setter TargetName="Grip" Property="BorderThickness" Value="2"/>
             </MultiTrigger>
             <Trigger Property="IsEnabled" Value="False">
+              <Setter Property="Cursor" Value="Arrow"/>
               <Setter TargetName="Rail" Property="Opacity" Value="0.5"/>
               <Setter TargetName="Grip" Property="Opacity" Value="0.5"/>
             </Trigger>
@@ -599,7 +623,8 @@
   </Style>
 
   <Style x:Key="SoftChoice" TargetType="ComboBox">
-    <Setter Property="MinHeight" Value="28"/>
+    <Setter Property="MinHeight" Value="32"/>
+    <Setter Property="Cursor" Value="Hand"/>
     <Setter Property="MaxDropDownHeight" Value="220"/>
     <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
     <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
@@ -609,22 +634,31 @@
       <Setter.Value>
         <Style TargetType="ComboBoxItem">
           <Setter Property="Foreground" Value="{DynamicResource InkBrush}"/>
-          <Setter Property="MinHeight" Value="27"/>
+          <Setter Property="MinHeight" Value="30"/>
+          <Setter Property="Cursor" Value="Hand"/>
           <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
           <Setter Property="Template">
             <Setter.Value>
               <ControlTemplate TargetType="ComboBoxItem">
-                <Border x:Name="Item" Background="Transparent" CornerRadius="5" Padding="7,4">
-                  <ContentPresenter VerticalAlignment="Center"/>
+                <Border x:Name="Item" Background="Transparent" CornerRadius="6" Padding="7,4">
+                  <DockPanel>
+                    <Path x:Name="Selected" Visibility="Hidden" Data="M 1,5 L 4,8 L 9,2" Margin="0,0,7,0"
+                          VerticalAlignment="Center" Width="10" Height="9" StrokeThickness="1.5"
+                          Stroke="{DynamicResource OverdueBrush}" StrokeStartLineCap="Round"
+                          StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                    <ContentPresenter VerticalAlignment="Center"/>
+                  </DockPanel>
                 </Border>
                 <ControlTemplate.Triggers>
                   <Trigger Property="IsSelected" Value="True">
+                    <Setter TargetName="Selected" Property="Visibility" Value="Visible"/>
                     <Setter TargetName="Item" Property="Background" Value="{DynamicResource TintBrush}"/>
                   </Trigger>
                   <Trigger Property="IsHighlighted" Value="True">
                     <Setter TargetName="Item" Property="Background" Value="{DynamicResource HoverBrush}"/>
                   </Trigger>
                   <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Cursor" Value="Arrow"/>
                     <Setter TargetName="Item" Property="Opacity" Value="0.52"/>
                   </Trigger>
                 </ControlTemplate.Triggers>
@@ -638,7 +672,7 @@
       <Setter.Value>
         <ControlTemplate TargetType="ComboBox">
           <Grid>
-            <Border x:Name="Chrome" CornerRadius="6" Background="{TemplateBinding Background}"
+            <Border x:Name="Chrome" CornerRadius="5" Background="{TemplateBinding Background}"
                     BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
               <Grid>
                 <ToggleButton Focusable="False" ClickMode="Press" Background="Transparent"
@@ -660,6 +694,8 @@
                                   VerticalAlignment="Center" Margin="7,0,23,0" IsHitTestVisible="False"/>
               </Grid>
             </Border>
+            <Border x:Name="ChoiceFocus" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="2"
+                    CornerRadius="5" IsHitTestVisible="False" Visibility="Hidden"/>
             <Popup x:Name="PART_Popup" Focusable="False" AllowsTransparency="True"
                    Placement="Bottom" PlacementTarget="{Binding ElementName=Chrome}" VerticalOffset="3"
                    PopupAnimation="None" IsOpen="{TemplateBinding IsDropDownOpen}">
@@ -678,12 +714,13 @@
               <Setter TargetName="Chrome" Property="Background" Value="{DynamicResource RowHoverBrush}"/>
             </Trigger>
             <Trigger Property="IsKeyboardFocusWithin" Value="True">
-              <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+              <Setter TargetName="ChoiceFocus" Property="Visibility" Value="Visible"/>
             </Trigger>
             <Trigger Property="IsDropDownOpen" Value="True">
-              <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+              <Setter TargetName="ChoiceFocus" Property="Visibility" Value="Visible"/>
             </Trigger>
             <Trigger Property="IsEnabled" Value="False">
+              <Setter Property="Cursor" Value="Arrow"/>
               <Setter TargetName="Chrome" Property="Opacity" Value="0.52"/>
             </Trigger>
           </ControlTemplate.Triggers>

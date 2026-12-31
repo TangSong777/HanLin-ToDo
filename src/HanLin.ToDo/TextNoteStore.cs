@@ -89,8 +89,18 @@ internal sealed class TextNoteStore(string directory)
 
     public TextNoteState Read(Guid id)
     {
-        var note = JsonSerializer.Deserialize<TextNoteState>(File.ReadAllText(FilePath(id)))
-            ?? throw new JsonException("便签文件缺少内容。");
+        using var input = File.OpenRead(FilePath(id));
+        // Older files may have been saved with a UTF-16/32 BOM. Normal saves are UTF-8.
+        int first = input.ReadByte();
+        input.Position = 0;
+        TextNoteState? note;
+        if (first is 0xFF or 0xFE or 0)
+        {
+            using var reader = new StreamReader(input);
+            note = JsonSerializer.Deserialize<TextNoteState>(reader.ReadToEnd());
+        }
+        else note = JsonSerializer.Deserialize<TextNoteState>(input);
+        if (note == null) throw new JsonException("便签文件缺少内容。");
         if (note.Content?.Any(row => row is null || row.Any(part => part?.Text is null)) == true)
             throw new JsonException("便签正文结构无效。");
         return note with
@@ -104,7 +114,7 @@ internal sealed class TextNoteStore(string directory)
     public void Save(Guid id, TextNoteState note)
     {
         Directory.CreateDirectory(directory);
-        AtomicFile.Write(FilePath(id), JsonSerializer.Serialize(note));
+        AtomicFile.WriteJson(FilePath(id), note);
     }
 
     public bool Recycle(Guid id) => RecycleBin.Delete(FilePath(id));

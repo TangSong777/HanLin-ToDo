@@ -8,6 +8,7 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using HanLin.Base;
 
 namespace HanLin.ToDo;
 
@@ -19,7 +20,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
     private readonly TextBlock notice = Label("", 12, "OverdueBrush");
     private readonly TextBox titleInput;
     private bool committingTitle;
-    private int? previewGap;
+    private NoteSpacing? previewSpacing;
 
     public event Action? CloseRequested;
     public event Action? Edited;
@@ -70,7 +71,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
         Layout.RowDefinitions.Add(new() { Height = new GridLength(1, GridUnitType.Star) });
         AddMetadata();
         Layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        HeaderActions.Children.Add(Ui.Button("关闭文本便签", () => CloseRequested?.Invoke(), "close"));
+        HeaderActions.Children.Add(Ui.CaptionClose("关闭文本便签", () => CloseRequested?.Invoke()));
 
         editor = new TextNoteEditor(DisplayAttachment)
         {
@@ -88,17 +89,30 @@ internal sealed partial class TextNoteView : DesktopNoteView
         hint.VerticalAlignment = VerticalAlignment.Top;
         var body = new Grid { Children = { editor, hint } };
         body.SetResourceReference(Panel.BackgroundProperty, "NotePaperBrush");
+        editor.AttachPaper(body);
         Grid.SetRow(body, 2);
         Layout.Children.Add(body);
         var formats = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         formats.Children.Add(Ui.Button("加粗 (Ctrl+B)", () => Wrap("**"), "bold"));
         formats.Children.Add(Ui.Button("斜体 (Ctrl+I)", () => Wrap("*"), "italic"));
         formats.Children.Add(Ui.Button("下划线 (Ctrl+U)", () => Wrap("<u>", "</u>"), "underline"));
-        foreach (Button format in formats.Children) format.Focusable = false;
+        void RefreshFormats()
+        {
+            if (editor.Document.IsInUpdate) return;
+            SetFormat((Button)formats.Children[0], editor.FormatActive("bold", "**"));
+            SetFormat((Button)formats.Children[1], editor.FormatActive("italic", "*"));
+            SetFormat((Button)formats.Children[2], editor.FormatActive("underline", "<u>"));
+        }
+        editor.FormatChanged += RefreshFormats;
+        editor.TextArea.Caret.PositionChanged += (_, _) => RefreshFormats();
+        editor.TextArea.SelectionChanged += (_, _) => RefreshFormats();
+        editor.Document.UpdateFinished += (_, _) => RefreshFormats();
+        editor.IsKeyboardFocusWithinChanged += (_, _) => RefreshFormats();
         formats.Children.Add(Ui.Button("插入图像", ChooseImage, "image"));
+        formats.Children.Add(Ui.Button("行内公式 (Ctrl+M)", () => editor.InsertFormula(false), "math"));
         formats.Children.Add(sourceButton);
-        formats.Children.Add(Ui.Button("插入引用 (Ctrl+K)", () => Choose("文档"), "paperclip"));
-        formats.Children.Add(Ui.Button("块操作 (Ctrl+/)", () => Choose("命令"), "plus"));
+        formats.Children.Add(Ui.Button("插入链接或引用 (Ctrl+K)", () => Choose("文档"), "link"));
+        formats.Children.Add(Ui.Button("块操作 (Ctrl+/)", () => Choose("命令"), "blocks"));
         sourceButton.Click += (_, _) => ToggleSource();
         var footer = new DockPanel();
         DockPanel.SetDock(ResizeGrip, Dock.Right);
@@ -111,7 +125,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
         footer.Children.Add(formats);
         footer.SizeChanged += (_, args) =>
         {
-            bool compact = args.NewSize.Width < formats.Children.Count * 30 + 30;
+            bool compact = args.NewSize.Width < (formats.Children.Count + 1) * Metrics.SizeCompact;
             formats.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
             more.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
         };
@@ -133,12 +147,13 @@ internal sealed partial class TextNoteView : DesktopNoteView
         notice.TextWrapping = TextWrapping.Wrap;
         body.Children.Add(message);
 
-        SetupBlocks(body, formats);
+        SetupBlocks(formats);
         body.Children.Add(new TableHandles(editor, body));
         foreach (Button action in formats.Children) action.Focusable = false;
         SetupMarkdown();
         editor.TextChanged += (_, _) =>
         {
+            if (chooser.IsOpen) chooser.IsOpen = false;
             RefreshHint();
             QueueIndex();
             Edited?.Invoke();
@@ -163,14 +178,15 @@ internal sealed partial class TextNoteView : DesktopNoteView
         RefreshTypography(preferences.Theme);
     }
 
-    internal void PreviewLineGap(NoteTheme theme, int? gap)
+    internal void PreviewSpacing(NoteTheme theme, NoteSpacing? spacing)
     {
-        if (previewGap == gap) return;
-        previewGap = gap;
+        if (previewSpacing == spacing) return;
+        previewSpacing = spacing;
         RefreshTypography(theme);
     }
 
-    protected override void RefreshTypography(NoteTheme theme) => editor.ApplyTypography(theme, TypeSizes, previewGap);
+    protected override void RefreshTypography(NoteTheme theme) =>
+        editor.ApplyTypography(TypeSizes, previewSpacing ?? new NoteSpacing(theme.LineGap, theme.ParagraphGap));
 
     private void SetTitle(string text)
     {
@@ -190,7 +206,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
     {
         caption.AutomationName("便签标题");
         RefreshCaptionTip();
-        AddThemeItems(SetupEditMenu(caption), separate: true);
+        AddThemeItems(Ui.SetupEditMenu(caption), separate: true);
         caption.PreviewMouseLeftButtonDown += (_, args) =>
         {
             if (args.ClickCount == 2 && !IsTitleEditing)
@@ -199,7 +215,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
                 BeginTitleEdit();
             }
         };
-        var titleMenu = SetupEditMenu(titleInput);
+        var titleMenu = Ui.SetupEditMenu(titleInput);
         titleMenu.Closed += (_, _) => QueueTitleCommit();
         titleInput.IsKeyboardFocusWithinChanged += (_, args) =>
         {
@@ -335,45 +351,5 @@ internal sealed partial class TextNoteView : DesktopNoteView
             button.SetResourceReference(Control.BackgroundProperty, "TintBrush");
         else
             button.Background = Brushes.Transparent;
-    }
-
-    internal static ContextMenu SetupEditMenu(Control target)
-    {
-        var menu = new ContextMenu { Style = (Style)Application.Current.FindResource("SoftMenu") };
-        void Add(string label, RoutedCommand command, string? icon = null)
-        {
-            var item = new MenuItem
-            {
-                Header = Ui.Text(label),
-                Style = (Style)Application.Current.FindResource("SoftMenuItem"),
-                Command = command,
-                CommandTarget = target,
-                Icon = icon is null ? null : Ui.Glyph(icon)
-            };
-            item.AutomationName(label);
-            menu.Items.Add(item);
-        }
-        if (target is not TextBoxBase { IsReadOnly: true })
-        {
-            Add("撤销", ApplicationCommands.Undo);
-            Add("重做", ApplicationCommands.Redo);
-            menu.Items.Add(new Separator { Style = (Style)Application.Current.FindResource("SoftMenuDivider") });
-            Add("剪切", ApplicationCommands.Cut);
-        }
-        Add("复制", ApplicationCommands.Copy, "copy");
-        if (target is not TextBoxBase { IsReadOnly: true })
-            Add("粘贴", ApplicationCommands.Paste);
-        Add("全选", ApplicationCommands.SelectAll);
-        target.ContextMenu = menu;
-        target.ContextMenuOpening += (_, args) =>
-        {
-            if (args.Handled || menu.IsOpen)
-                return;
-            args.Handled = true;
-            menu.PlacementTarget = target;
-            menu.Placement = args.CursorLeft < 0 ? PlacementMode.Bottom : PlacementMode.MousePoint;
-            menu.IsOpen = true;
-        };
-        return menu;
     }
 }

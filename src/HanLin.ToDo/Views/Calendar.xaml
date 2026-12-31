@@ -39,6 +39,13 @@
               </MultiTrigger.Conditions>
               <Setter TargetName="Day" Property="BorderBrush" Value="{DynamicResource CheckBrush}"/>
             </MultiTrigger>
+            <MultiTrigger>
+              <MultiTrigger.Conditions>
+                <Condition Property="IsEnabled" Value="True"/>
+                <Condition Property="IsBlackedOut" Value="False"/>
+              </MultiTrigger.Conditions>
+              <Setter Property="Cursor" Value="Hand"/>
+            </MultiTrigger>
             <Trigger Property="IsBlackedOut" Value="True">
               <Setter TargetName="Day" Property="Opacity" Value="0.42"/>
             </Trigger>
@@ -70,6 +77,9 @@
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
               <Setter TargetName="Cell" Property="Background" Value="{DynamicResource PressBrush}"/>
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="True">
+              <Setter Property="Cursor" Value="Hand"/>
             </Trigger>
             <Trigger Property="HasSelectedDays" Value="True">
               <Setter TargetName="Cell" Property="Background" Value="{DynamicResource AccentBrush}"/>
