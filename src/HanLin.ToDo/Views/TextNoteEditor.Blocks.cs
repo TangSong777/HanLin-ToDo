@@ -58,6 +58,12 @@ internal sealed partial class TextNoteEditor
         }
     }
 
+    internal void SetSectionFolded(NoteBlock block, bool collapsed)
+    {
+        if ((folds?.AllFoldings.Any(f => f.StartOffset == block.End) == true) != collapsed)
+            ToggleSection(block);
+    }
+
     internal void ToggleSection(NoteBlock block)
     {
         int last = Model.SectionEnd(block);

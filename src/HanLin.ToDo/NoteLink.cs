@@ -66,6 +66,28 @@ internal sealed record NoteLink(string Prefix, string Suffix)
         return repaired?.ToString() ?? source;
     }
 
+    internal static bool TryAddress(string address, string selected, out (string Label, string Url, string Source) link)
+    {
+        link = default;
+        if (address.AsSpan().ContainsAny('\r', '\n', '\0')) return false;
+        string label = selected.Trim();
+        if (label.AsSpan().ContainsAny('\r', '\n', '\uE000')) return false;
+        var target = address.Trim().Trim('"');
+        if (NoteMarkdown.LocalPath(target) is { } path && path.IndexOfAny(['<', '>', '"', '|']) < 0)
+        {
+            var file = FilePart(path);
+            if (label.Length > 0) file = file with { Text = label };
+            link = (file.Text, path, FileMarkdown(file));
+            return true;
+        }
+        if (!Uri.TryCreate(target, UriKind.Absolute, out var uri) ||
+            uri.Scheme is not ("http" or "https") || uri.Host.Length == 0) return false;
+        if (label.Length == 0) label = target;
+        var url = uri.AbsoluteUri.Replace("|", "%7C");
+        link = (label, url, $"[{Escape(label)}](<{url}>)");
+        return true;
+    }
+
     internal static TextNotePart FilePart(string path)
     {
         string name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));

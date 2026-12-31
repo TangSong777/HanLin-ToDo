@@ -28,20 +28,19 @@ internal sealed partial class TextNoteEditor
         {
             blockSelection = null;
             ResetPress();
-            if (NoteTableCell.From(args.OriginalSource) != null || Keyboard.Modifiers != ModifierKeys.None) return;
+            if (NoteTableCell.From(args.OriginalSource) != null) return;
             var point = args.GetPosition(TextArea.TextView);
             if (!new Rect(TextArea.TextView.RenderSize).Contains(point)) return;
-            bool below = BelowDocument(point);
-            if (!below && args.ClickCount != 1) return;
-            press = (point, below, ObjectAt(point));
-            if (!below && LinkAt(point) is { } link)
+            if (BeginBottomPress(args)) return;
+            if (args.ClickCount != 1 || Keyboard.Modifiers != ModifierKeys.None) return;
+            press = (point, false, ObjectAt(point));
+            if (LinkAt(point) is { } link)
                 pendingClick = (args.GetPosition(this), () => OpenLink(link.Symbol));
         };
         // Keep the native mouse capture and the actual insertion point at press.
         AddHandler(Mouse.MouseDownEvent, new MouseButtonEventHandler((_, args) =>
         {
-            if (args.ChangedButton != MouseButton.Left || press == null) return;
-            if (press.Value.Below) Select(TextLength, 0);
+            if (args.ChangedButton != MouseButton.Left || press is not { Below: false }) return;
             dragAnchor = CaretOffset;
         }), handledEventsToo: true);
         PreviewMouseMove += (_, args) =>
@@ -51,7 +50,21 @@ internal sealed partial class TextNoteEditor
         };
         PreviewMouseLeftButtonUp += (_, args) =>
         {
-            if (!UpdateDrag(args) && press is not { Below: true }) return;
+            if (press is { Below: true })
+            {
+                UpdateDrag(args);
+                // Handling the preview suppresses the bubbling mouse-up. Resolve
+                // the gesture while we still own capture and the press anchor.
+                bool insert = !draggingText && !IsReadOnly && TextArea.IsMouseCaptured &&
+                    IsBottomSpace(args.GetPosition(TextArea.TextView));
+                ResetPress();
+                args.Handled = true;
+                if (TextArea.IsMouseCaptured) TextArea.ReleaseMouseCapture();
+                if (insert) StartNextLine();
+                return;
+            }
+            if (!UpdateDrag(args)) return;
+            ResetPress();
             // Native mouse-up also extends to the nearest edge. Finish capture
             // here so it cannot collapse a whole link back to the anchor.
             args.Handled = true;
@@ -61,12 +74,51 @@ internal sealed partial class TextNoteEditor
         {
             if (args.ChangedButton != MouseButton.Left) return;
             var click = pendingClick;
-            bool nextLine = !draggingText && press is { Below: true } && !IsReadOnly &&
-                BelowDocument(args.GetPosition(TextArea.TextView));
             ResetPress();
-            if (nextLine) StartNextLine();
-            else if (click != null && SelectionLength == 0) click.Value.Activate();
+            if (click != null && SelectionLength == 0) click.Value.Activate();
         }), handledEventsToo: true);
+    }
+
+    // The white band around the TextView belongs to the paper Grid. It must
+    // participate in the same gesture without intercepting table or resize grips.
+    internal void AttachPaper(FrameworkElement paper)
+    {
+        paper.PreviewMouseLeftButtonDown += (_, args) =>
+        {
+            if (ReferenceEquals(args.OriginalSource, paper)) BeginBottomPress(args);
+        };
+        TextArea.LostMouseCapture += (_, _) =>
+        {
+            if (press is { Below: true } && !TextArea.IsMouseCaptured) ResetPress();
+        };
+    }
+
+    private bool BeginBottomPress(MouseButtonEventArgs args)
+    {
+        if (Keyboard.Modifiers is not (ModifierKeys.None or ModifierKeys.Shift)) return false;
+        var point = args.GetPosition(TextArea.TextView);
+        if (!IsBottomSpace(point)) return false;
+        bool extend = Keyboard.Modifiers == ModifierKeys.Shift;
+        int anchor = extend ? (CaretOffset == SelectionStart ? SelectionStart + SelectionLength : SelectionStart) : TextLength;
+        TextArea.Focus();
+        SelectRange(anchor, TextLength);
+        if (TextArea.CaptureMouse())
+        {
+            press = (point, true, null);
+            dragAnchor = anchor;
+            draggingText = extend;
+        }
+        args.Handled = true;
+        return true;
+    }
+
+    private bool IsBottomSpace(Point point)
+    {
+        var view = TextArea.TextView;
+        if (view.ActualHeight <= 0 || view.ActualWidth <= 0 ||
+            point.X < -Margin.Left || point.X > ActualWidth + Margin.Right ||
+            point.Y < 0 || point.Y > view.ActualHeight + Margin.Bottom) return false;
+        return BelowDocument(new Point(0, Math.Min(point.Y, view.ActualHeight)));
     }
 
     private void ResetPress()
@@ -106,7 +158,7 @@ internal sealed partial class TextNoteEditor
         // Resolve both endpoints before AvalonEdit rounds the pointer to the
         // nearest edge and invalidates the inline object's visual line.
         int anchor = dragAnchor;
-        var position = new Point(point.X, Math.Clamp(point.Y, 0, view.ActualHeight)) + view.ScrollOffset;
+        var position = new Point(Math.Clamp(point.X, 0, view.ActualWidth), Math.Clamp(point.Y, 0, view.ActualHeight)) + view.ScrollOffset;
         int end = view.GetPosition(position) is { } caret ? Document.GetOffset(caret.Location) : TextLength;
         if (start.Link is { } origin)
         {
@@ -115,7 +167,7 @@ internal sealed partial class TextNoteEditor
         }
         if (hit is { } target)
             end = anchor <= target.Offset ? target.EndOffset : target.Offset;
-        if (start.Below && BelowDocument(point)) end = TextLength;
+        if (start.Below && IsBottomSpace(point)) end = TextLength;
         if (CaretOffset != end || SelectionStart != Math.Min(anchor, end) || SelectionLength != Math.Abs(end - anchor))
         {
             SelectRange(anchor, end);
@@ -150,14 +202,19 @@ internal sealed partial class TextNoteEditor
         var view = TextArea.TextView;
         if (!new Rect(view.RenderSize).Contains(point)) return false;
         view.EnsureVisualLines();
-        return view.VisualLines.LastOrDefault() is { } last &&
-            last.LastDocumentLine.LineNumber == Document.LineCount &&
-            point.Y + view.ScrollOffset.Y >= last.VisualTop + last.Height;
+        var last = view.VisualLines.LastOrDefault();
+        if (last == null || last.LastDocumentLine.LineNumber != Document.LineCount)
+            return false;
+        // Use the visual line's bottom edge instead of the nearest character.
+        // This remains stable for an empty final line and wrapped headings.
+        double documentBottom = last.VisualTop + last.Height;
+        return point.Y + view.ScrollOffset.Y >= documentBottom - 0.5;
     }
 
     private void StartNextLine()
     {
         TextArea.Focus();
+        if (folds?.AllFoldings.Any(f => f.EndOffset == TextLength) == true) ExpandAll();
         var end = Document.GetLineByNumber(Document.LineCount);
         if (end.Length > 0)
             Document.Insert(TextLength, TextUtilities.GetNewLineFromDocument(Document, end.LineNumber));
@@ -171,6 +228,7 @@ internal sealed partial class TextNoteEditor
         int start = SelectionStart, end = start + SelectionLength;
         if (SourceMode || start == end) return new(start, end);
         ExpandLinks(ref start, ref end);
+        ExpandFormulas(ref start, ref end);
         return Markup.CompleteSelection(Document, start, end);
     }
 
@@ -186,6 +244,17 @@ internal sealed partial class TextNoteEditor
         }
     }
 
+    private void ExpandFormulas(ref int start, ref int end)
+    {
+        foreach (var formula in Markup.Formulas)
+        {
+            if (formula.Start >= end) break;
+            if (formula.End <= start) continue;
+            start = Math.Min(start, formula.Start);
+            end = Math.Max(end, formula.End);
+        }
+    }
+
     internal void RestorePreviewSelection()
     {
         int start = SelectionStart, end = start + SelectionLength;
@@ -193,10 +262,13 @@ internal sealed partial class TextNoteEditor
         {
             var link = Markup.Links.FirstOrDefault(item => item.Span.Start < start && item.Span.End >= start);
             if (link != null) Select(link.Span.End + 1, 0);
+            else if (Markup.Formulas.FirstOrDefault(f => f.Start < start && f.End > start) is { } formula)
+                Select(formula.End, 0);
             return;
         }
         bool backward = CaretOffset == start;
         ExpandLinks(ref start, ref end);
+        ExpandFormulas(ref start, ref end);
         if (backward) SelectRange(end, start);
         else SelectRange(start, end);
     }
@@ -205,10 +277,28 @@ internal sealed partial class TextNoteEditor
     {
         var block = CurrentBlock;
         int end = SelectionStart + SelectionLength;
-        bool spansBlock = SelectionStart <= block.Start && end >= block.End;
+        int first = block.Start, last = block.End;
+        if (block.Kind is BlockKind.List or BlockKind.Task or BlockKind.Heading or BlockKind.Quote)
+            first += MarkdownEditorCore.Prefix.Match(Document.GetText(Document.GetLineByNumber(block.First))).Length;
+        if (block.Kind == BlockKind.Code && block.Last >= block.First + 2 &&
+            Markup.Fences.TryGetValue(block.First, out _) &&
+            Markup.ForLine(Document.GetLineByNumber(block.Last)).Any(m => m.Style == "marker"))
+        {
+            first = Document.GetLineByNumber(block.First + 1).Offset;
+            last = Document.GetLineByNumber(block.Last - 1).EndOffset;
+        }
+        bool spansBlock = SelectionLength > 0 && SelectionStart <= first && end >= last;
         if (block.Length == 0 || spansBlock || SelectionStart < block.Start || end > block.End)
             SelectAll();
-        else Select(block.Start, block.Length);
+        else Select(first, last - first);
+    }
+
+    internal NoteBlock SelectedBlocks()
+    {
+        if (SelectionLength == 0) return CurrentBlock;
+        var first = Model.AtLine(Document.GetLineByOffset(SelectionStart).LineNumber);
+        var last = Model.AtLine(Document.GetLineByOffset(SelectionStart + SelectionLength - 1).LineNumber);
+        return first with { Last = last.Last, End = last.End };
     }
 
     internal void SelectBlocks(NoteBlock anchor, NoteBlock current)
@@ -265,6 +355,8 @@ internal sealed partial class TextNoteEditor
     {
         blockSelection = null;
         if (current.Kind == BlockKind.Table) EnterTable(current.Start);
+        else if (current.Kind == BlockKind.Formula && !IsReadOnly)
+            InsertFormula(true, new(current.Start, current.End));
         else Select(current.End, 0);
     }
 }

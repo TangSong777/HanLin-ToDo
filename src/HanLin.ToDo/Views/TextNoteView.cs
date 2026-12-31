@@ -88,16 +88,29 @@ internal sealed partial class TextNoteView : DesktopNoteView
         hint.VerticalAlignment = VerticalAlignment.Top;
         var body = new Grid { Children = { editor, hint } };
         body.SetResourceReference(Panel.BackgroundProperty, "NotePaperBrush");
+        editor.AttachPaper(body);
         Grid.SetRow(body, 2);
         Layout.Children.Add(body);
         var formats = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         formats.Children.Add(Ui.Button("加粗 (Ctrl+B)", () => Wrap("**"), "bold"));
         formats.Children.Add(Ui.Button("斜体 (Ctrl+I)", () => Wrap("*"), "italic"));
         formats.Children.Add(Ui.Button("下划线 (Ctrl+U)", () => Wrap("<u>", "</u>"), "underline"));
-        foreach (Button format in formats.Children) format.Focusable = false;
+        void RefreshFormats()
+        {
+            if (editor.Document.IsInUpdate) return;
+            SetFormat((Button)formats.Children[0], editor.FormatActive("bold", "**"));
+            SetFormat((Button)formats.Children[1], editor.FormatActive("italic", "*"));
+            SetFormat((Button)formats.Children[2], editor.FormatActive("underline", "<u>"));
+        }
+        editor.FormatChanged += RefreshFormats;
+        editor.TextArea.Caret.PositionChanged += (_, _) => RefreshFormats();
+        editor.TextArea.SelectionChanged += (_, _) => RefreshFormats();
+        editor.Document.UpdateFinished += (_, _) => RefreshFormats();
+        editor.IsKeyboardFocusWithinChanged += (_, _) => RefreshFormats();
         formats.Children.Add(Ui.Button("插入图像", ChooseImage, "image"));
+        formats.Children.Add(Ui.Button("行内公式 (Ctrl+M)", () => editor.InsertFormula(false), "math"));
         formats.Children.Add(sourceButton);
-        formats.Children.Add(Ui.Button("插入引用 (Ctrl+K)", () => Choose("文档"), "paperclip"));
+        formats.Children.Add(Ui.Button("插入链接或引用 (Ctrl+K)", () => Choose("文档"), "paperclip"));
         formats.Children.Add(Ui.Button("块操作 (Ctrl+/)", () => Choose("命令"), "plus"));
         sourceButton.Click += (_, _) => ToggleSource();
         var footer = new DockPanel();

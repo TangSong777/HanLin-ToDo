@@ -77,7 +77,7 @@ internal static class NoteTableView
             for (int i = 0; i < row.Count; i++)
             {
                 if (row[i] is not TableCell cell || cell.Count == 0) continue;
-                string? text = cell.Count == 1 && cell[0] is ParagraphBlock
+                string? text = editor.LayoutModel.Formulas.Count == 0 && cell.Count == 1 && cell[0] is ParagraphBlock
                     { Inline.FirstChild: LiteralInline { NextSibling: null } literal } && literal.Content.Length <= 256
                     ? literal.Content.ToString() : null;
                 if (text == null || !literals.TryGetValue((label.FontWeight, text), out double width))
@@ -197,20 +197,36 @@ internal static class NoteTableView
             if (underline) run.TextDecorations = TextDecorations.Underline;
             target.Add(run);
         }
+        void AddLiteral(string value)
+        {
+            int start = 0;
+            foreach (Match match in Emoji.Wpf.EmojiData.MatchOne.Matches(value))
+            {
+                if (match.Index > start) AddText(value[start..match.Index]);
+                target.Add(new Emoji.Wpf.EmojiInline { Text = match.Value, Foreground = Brushes.Black });
+                start = match.Index + match.Length;
+            }
+            if (start < value.Length) AddText(value[start..]);
+        }
         foreach (var item in container)
         {
             switch (item)
             {
                 case LiteralInline literal:
                     var text = literal.Content.ToString();
-                    int start = 0;
-                    foreach (Match match in Emoji.Wpf.EmojiData.MatchOne.Matches(text))
-                    {
-                        if (match.Index > start) AddText(text[start..match.Index]);
-                        target.Add(new Emoji.Wpf.EmojiInline { Text = match.Value, Foreground = Brushes.Black });
-                        start = match.Index + match.Length;
-                    }
-                    if (start < text.Length) AddText(text[start..]);
+                    int cursor = 0;
+                    if (editor.LayoutModel.Formulas.Count != 0 &&
+                        editor.LayoutModel.MathByLine.TryGetValue(editor.Document.GetLineByOffset(item.Span.Start).LineNumber, out var math))
+                        foreach (var formula in math)
+                        {
+                            if (formula.Start < item.Span.Start || formula.End > item.Span.End + 1) continue;
+                            int index = text.IndexOf(formula.Raw, cursor, StringComparison.Ordinal);
+                            if (index < 0) continue;
+                            AddLiteral(text[cursor..index]);
+                            target.Add(NoteTableCell.MathInline(editor, formula));
+                            cursor = index + formula.Raw.Length;
+                        }
+                    AddLiteral(text[cursor..]);
                     break;
                 case HtmlInline tag when tag.Tag is "<u>" or "</u>":
                     underline = tag.Tag == "<u>";
@@ -235,7 +251,13 @@ internal static class NoteTableView
                 case ContainerInline children:
                     Span span = children switch
                     {
-                        EmphasisInline { DelimiterChar: '~' } => new Span { TextDecorations = TextDecorations.Strikethrough },
+                        EmphasisInline { DelimiterChar: '=', DelimiterCount: 2 } =>
+                            new Span { Background = (Brush)editor.FindResource("TintBrush"), Tag = "==" },
+                        EmphasisInline { DelimiterChar: '~', DelimiterCount: 1 } =>
+                            new Span { BaselineAlignment = BaselineAlignment.Subscript, Tag = "~" },
+                        EmphasisInline { DelimiterChar: '^' } =>
+                            new Span { BaselineAlignment = BaselineAlignment.Superscript, Tag = "^" },
+                        EmphasisInline { DelimiterChar: '~' } => new Span { TextDecorations = TextDecorations.Strikethrough, Tag = "~~" },
                         EmphasisInline { DelimiterCount: 2 } => new Bold(),
                         EmphasisInline => new Italic(),
                         LinkInline link when link.FirstChild != null && link.LastChild != null => new Span

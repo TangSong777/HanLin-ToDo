@@ -124,7 +124,7 @@ internal sealed partial class TextNoteEditor
         FocusCell(line, rows ? 0 : focus);
     }
 
-    private void FocusCell(int line, int column, bool end = false)
+    private void FocusCell(int line, int column, bool end = false, bool select = false, double? goalX = null)
     {
         if (line < 1 || line > Document.LineCount) return;
         if (Markup.Tables.TryGetValue(line, out var row)) column = Math.Clamp(column, 0, row.Columns - 1);
@@ -148,17 +148,115 @@ internal sealed partial class TextNoteEditor
                 grid.Children[column] is not Border { Child: NoteTableCell next } ||
                 next.Line.IsDeleted || next.Line.LineNumber != line) continue;
             next.Focus();
-            next.CaretPosition = end ? next.Document.ContentEnd : next.Document.ContentStart;
+            if (select) next.SelectAll();
+            else if (goalX is double x && next.GetPositionFromPoint(new Point(x, end ? Math.Max(0, next.ActualHeight - 2) : 2), true) is { } at)
+                next.CaretPosition = at;
+            else next.CaretPosition = end ? next.Document.ContentEnd : next.Document.ContentStart;
             return;
         }
         TextArea.Focus();
         Select(Document.GetLineByNumber(line).Offset, 0);
     }
 
+    internal bool EditTable(NoteTableCell cell, Key key, ModifierKeys mods)
+    {
+        if (TableFor(cell) is not { } table) return false;
+        if (!IsReadOnly && cell.FormatSelection(key, mods)) return true;
+        if (mods == (ModifierKeys.Control | ModifierKeys.Shift) && key == Key.Z)
+        {
+            if (!IsReadOnly && CanRedo) UndoCell(cell, true);
+            return true;
+        }
+        int row = table.IndexOf(cell.Line.LineNumber), column = cell.Column;
+        if (mods == ModifierKeys.Alt && key is Key.L or Key.C or Key.R)
+        {
+            if (!IsReadOnly)
+            {
+                table.Align(column, key switch { Key.L => ":---", Key.R => "---:", _ => ":---:" });
+                FocusCell(table.LineAt(row), column, end: true);
+            }
+            return true;
+        }
+        if (mods == ModifierKeys.None && cell.Selection.IsEmpty && key is Key.Back or Key.Left or Key.Right)
+        {
+            bool back = key != Key.Right;
+            if (cell.CaretPosition.GetNextInsertionPosition(back ? LogicalDirection.Backward : LogicalDirection.Forward) != null)
+                return false;
+            // At an outer boundary, never let editing remove a table delimiter.
+            int target = row * table.Columns + column + (back ? -1 : 1);
+            if (target >= 0 && target < table.Rows * table.Columns)
+                FocusCell(table.LineAt(target / table.Columns), target % table.Columns, end: back);
+            else if (!back && !IsReadOnly && table.First + table.Rows == Document.LineCount)
+                StartNextLine();
+            else
+            {
+                int line = back ? table.First - 1 : table.First + table.Rows + 1;
+                if (line >= 1 && line <= Document.LineCount)
+                {
+                    var neighbor = Document.GetLineByNumber(line);
+                    TextArea.Focus();
+                    Select(back ? neighbor.EndOffset : neighbor.Offset, 0);
+                    TextArea.Caret.BringCaretToView();
+                }
+            }
+            return true;
+        }
+        const ModifierKeys move = ModifierKeys.Control | ModifierKeys.Alt;
+        const ModifierKeys arrows = ModifierKeys.Shift | ModifierKeys.Alt;
+        var (dy, dx) = (mods, key) switch
+        {
+            (move, Key.T) or (arrows, Key.Up) => (-1, 0),
+            (move, Key.B) or (arrows, Key.Down) => (1, 0),
+            (move, Key.L) or (arrows, Key.Left) => (0, -1),
+            (move, Key.R) or (arrows, Key.Right) => (0, 1),
+            _ => (0, 0)
+        };
+        if (dx != 0 || dy != 0)
+        {
+            if (!IsReadOnly && table.Move(row, column, dy, dx))
+                FocusCell(table.LineAt(row + dy), column + dx, true);
+            return true;
+        }
+        if (mods == ModifierKeys.Control && key == Key.A)
+        {
+            var content = new TextRange(cell.Document.ContentStart, cell.Document.ContentEnd);
+            if (!cell.Selection.IsEmpty && cell.Selection.Text == content.Text ||
+                content.Text.TrimEnd('\r', '\n').Length == 0 && cell.Document.Blocks.OfType<Paragraph>().All(p => p.Inlines.Count == 0))
+            {
+                var block = Model.AtLine(cell.Line.LineNumber);
+                TextArea.Focus();
+                SelectBlocks(block, block);
+            }
+            else cell.SelectAll();
+            return true;
+        }
+        if (key is not (Key.OemMinus or Key.Subtract) || IsReadOnly) return false;
+        if (mods == ModifierKeys.Control)
+        {
+            if (row > 0)
+            {
+                int next = Math.Min(row, table.Rows - 2);
+                table.ChangeRow(row, false);
+                FocusCell(table.LineAt(next), column);
+            }
+            return true;
+        }
+        if (mods != (ModifierKeys.Control | ModifierKeys.Shift)) return false;
+        if (table.Columns > 1)
+        {
+            int next = Math.Min(column, table.Columns - 2);
+            table.ChangeColumn(column, false);
+            FocusCell(table.LineAt(row), next);
+        }
+        return true;
+    }
+
     internal bool HandleCellKey(KeyEventArgs args)
     {
         if (NoteTableCell.From(args.OriginalSource) is not { } cell) return false;
         var mods = Keyboard.Modifiers;
+        if (EditTable(cell, args.Key == Key.System ? args.SystemKey : args.Key, mods))
+            return args.Handled = true;
         if (mods == ModifierKeys.Control && args.Key == Key.E)
         {
             Select(cell.Line.Offset, 0);
@@ -183,22 +281,13 @@ internal sealed partial class TextNoteEditor
             if (column == table.Columns) { row++; column = 0; }
             else if (column < 0) { row--; column = table.Columns - 1; }
         }
-        else if (!previous && cell.Selection.IsEmpty && args.Key is Key.Up or Key.Down or Key.Left or Key.Right)
+        else if (!previous && cell.Selection.IsEmpty && args.Key is Key.Up or Key.Down)
         {
-            previous = args.Key is Key.Up or Key.Left;
+            previous = args.Key == Key.Up;
             int direction = previous ? -1 : 1;
-            if (args.Key is Key.Up or Key.Down)
-            {
-                if (cell.CaretPosition.GetLineStartPosition(direction) != null) return true;
-                row += direction;
-            }
-            else
-            {
-                var logical = previous ? LogicalDirection.Backward : LogicalDirection.Forward;
-                if (cell.CaretPosition.GetNextInsertionPosition(logical) != null) return true;
-                column += direction;
-            }
-            if (row < 0 || row >= table.Rows || column < 0 || column >= table.Columns)
+            if (cell.CaretPosition.GetLineStartPosition(direction) != null) return true;
+            row += direction;
+            if (row < 0 || row >= table.Rows)
             {
                 args.Handled = true;
                 int number = previous ? table.First - 1 : table.First + table.Rows + 1;
@@ -218,7 +307,9 @@ internal sealed partial class TextNoteEditor
             if (IsReadOnly) return true;
             table.ChangeRow(row, true);
         }
-        FocusCell(table.LineAt(row), column, previous);
+        double? x = args.Key is Key.Up or Key.Down
+            ? cell.CaretPosition.GetCharacterRect(LogicalDirection.Forward).X : null;
+        FocusCell(table.LineAt(row), column, previous, select: args.Key == Key.Tab, goalX: x);
         return true;
     }
 
@@ -288,6 +379,7 @@ internal sealed partial class TextNoteEditor
     {
         if (TableFor(cell) is not { } table) return;
         int row = table.IndexOf(cell.Line.LineNumber), column = cell.Column;
+        menu.Items.Add(TextNoteView.BlockItem("插入行内公式", () => cell.EditMath()));
         menu.Items.Add(TextNoteView.BlockItem("插入引用", () =>
         {
             cell.Focus();
@@ -307,6 +399,15 @@ internal sealed partial class TextNoteEditor
             menu.Items.Add(item);
         }
         menu.Items.Add(new Separator { Style = (Style)FindResource("SoftMenuDivider") });
+        const ModifierKeys move = ModifierKeys.Shift | ModifierKeys.Alt;
+        var align = new MenuItem { Header = Ui.Text("列对齐"), Style = (Style)FindResource("SoftMenuItem") };
+        foreach (var (title, key) in new[] { ("靠左   Alt+L", Key.L), ("居中   Alt+C", Key.C), ("靠右   Alt+R", Key.R) })
+            align.Items.Add(TextNoteView.BlockItem(title, () => EditTable(cell, key, ModifierKeys.Alt)));
+        menu.Items.Add(align);
+        if (row > 0) menu.Items.Add(TextNoteView.BlockItem("上移行", () => EditTable(cell, Key.Up, move)));
+        if (row < table.Rows - 1) menu.Items.Add(TextNoteView.BlockItem("下移行", () => EditTable(cell, Key.Down, move)));
+        if (column > 0) menu.Items.Add(TextNoteView.BlockItem("左移列", () => EditTable(cell, Key.Left, move)));
+        if (column < table.Columns - 1) menu.Items.Add(TextNoteView.BlockItem("右移列", () => EditTable(cell, Key.Right, move)));
         if (row > 0) Add("在上方插入行", true, row);
         Add("在下方插入行", true, row + 1);
         Add("在左侧插入列", false, column);

@@ -77,6 +77,8 @@ internal sealed partial class TextNoteEditor : TextEditor
             ResizingRows.Clear();
             activeRow = null;
             field = value;
+            SyncMathLines();
+            FormatChanged?.Invoke();
         }
     }
     internal int TextLength => Document.TextLength;
@@ -175,6 +177,7 @@ internal sealed partial class TextNoteEditor : TextEditor
             var before = previous;
             previous = null;
             if (SourceMode) return;
+            SyncMathLines();
             if (before != null && changed > 0)
                 RefreshFormatting(before, first, last, changed, shift);
             else TextArea.TextView.Redraw();
@@ -289,33 +292,9 @@ internal sealed partial class TextNoteEditor : TextEditor
     }
 
     internal bool CanFormat(DocumentLine line) => SourceMode ||
-        (!Markup.IsCodeLine(line.LineNumber) && !Markup.Tables.ContainsKey(line.LineNumber));
-
-    internal bool ContinueList()
-    {
-        if (IsReadOnly || SelectionLength != 0) return false;
-        var line = Document.GetLineByOffset(CaretOffset);
-        string value = Document.GetText(line);
-        var match = Regex.Match(value, @"^(?<indent>[ \t]*)(?<marker>[-*+]|(?<number>[0-9]{1,9})[.)]|>)[ \t]+(?<task>\[[ xX]\][ \t]+)?");
-        if (!match.Success || CaretOffset < line.Offset + match.Length || Markup.IsCodeLine(line.LineNumber)) return false;
-        if (value.AsSpan(match.Length).Trim().IsEmpty)
-        {
-            Document.Remove(line.Offset, line.Length);
-            CaretOffset = line.Offset;
-            return true;
-        }
-        string marker = match.Groups["marker"].Value;
-        if (int.TryParse(match.Groups["number"].Value, out int n))
-            marker = (n + 1).ToString() + marker[^1];
-        string prefix = match.Groups["indent"].Value + marker + " ";
-        if (match.Groups["task"].Success) prefix += "[ ] ";
-        var insertion = TextUtilities.GetNewLineFromDocument(Document, line.LineNumber) + prefix;
-        int offset = CaretOffset;
-        Document.Insert(offset, insertion);
-        CaretOffset = offset + insertion.Length;
-        TextArea.Caret.BringCaretToView();
-        return true;
-    }
+        (!Markup.IsCodeLine(line.LineNumber) && !Markup.Tables.ContainsKey(line.LineNumber) &&
+            !Markup.MathBlocks.ContainsKey(line.LineNumber) &&
+            !Markup.Formulas.Any(f => f.Multiline && f.Start <= line.EndOffset && f.End > line.Offset));
 
     private NoteMarkup Markup => markup ??= new NoteMarkup(Document);
 
@@ -340,6 +319,14 @@ internal sealed partial class TextNoteEditor : TextEditor
                             break;
                         case "italic":
                             props.SetTypeface(new Typeface(face.FontFamily, FontStyles.Italic, face.Weight, face.Stretch));
+                            break;
+                        case "highlight":
+                            props.SetBackgroundBrush((Brush)owner.FindResource("TintBrush"));
+                            break;
+                        case "sub":
+                        case "sup":
+                            props.SetFontRenderingEmSize(props.FontRenderingEmSize * 0.78);
+                            props.SetBaselineAlignment(mark.Style == "sup" ? BaselineAlignment.Superscript : BaselineAlignment.Subscript);
                             break;
                         case "code":
                             props.SetBackgroundBrush((Brush)owner.FindResource("NoteInlineBrush"));
@@ -426,16 +413,20 @@ internal sealed partial class TextNoteEditor : TextEditor
                 }
             }
             foreach (Match match in EmojiData.MatchOne.Matches(value))
+            {
                 objects[line.Offset + match.Index] = (match.Length, () =>
                 {
                     var block = new System.Windows.Controls.TextBlock { FontSize = owner.FontSize };
                     block.Inlines.Add(new EmojiInline { Text = match.Value, Foreground = Brushes.Black });
                     return block;
                 });
+            }
             foreach (var mark in owner.LineMarks(line))
             {
                 if (mark.Style == "marker" && mark.End > mark.Start)
+                {
                     objects[mark.Start] = (mark.End - mark.Start, () => owner.Marker(mark));
+                }
             }
             foreach (var mark in owner.LineMarks(line))
             {
@@ -450,6 +441,9 @@ internal sealed partial class TextNoteEditor : TextEditor
                 else if (!string.IsNullOrEmpty(link.Url))
                     objects[mark.Start] = (link.Span.Length, () => owner.WebLink(mark));
             }
+            if (!owner.SourceMode && owner.Markup.MathByLine.TryGetValue(line.LineNumber, out var items))
+                foreach (var formula in items)
+                    objects[formula.Start] = (formula.Raw.Length, () => owner.FormulaView(formula));
         }
 
         public override int GetFirstInterestedOffset(int startOffset)

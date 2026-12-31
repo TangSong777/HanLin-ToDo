@@ -264,7 +264,12 @@ public partial class App : Application
                     switch (wParam.ToInt32())
                     {
                         case HotkeyId:
-                            ShowCapture();
+                            // Ctrl+Alt+T is SiYuan's row-up shortcut inside a
+                            // table. The global quick entry remains available elsewhere.
+                            if (System.Windows.Input.Keyboard.FocusedElement is not NoteTableCell cell ||
+                                PresentationSource.FromVisual(cell) is not HwndSource window ||
+                                Native.GetForegroundWindow() != window.Handle || !cell.MoveRowUp())
+                                ShowCapture();
                             handled = true;
                             break;
                         case TextNoteHotkeyId:

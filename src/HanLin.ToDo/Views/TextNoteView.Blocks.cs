@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -55,7 +54,7 @@ internal sealed partial class TextNoteView
         DockPanel.SetDock(queryTitle, Dock.Top);
         content.Children.Add(queryTitle);
         queryBox.Margin = new Thickness(4);
-        queryBox.MaxLength = 128;
+        queryBox.MaxLength = 4096;
         queryBox.TextChanged += (_, _) => { if (chooser.IsOpen) RefreshChoices(); };
         queryBox.PreviewKeyDown += (_, args) =>
         {
@@ -85,7 +84,12 @@ internal sealed partial class TextNoteView
         chooser.Opened += (_, _) => queryBox.Focus();
         chooser.Closed += (_, _) => { actions.Clear(); choices.Children.Clear(); };
         editor.PreviewMouseDown += (_, _) => chooser.IsOpen = false;
-        editor.IsVisibleChanged += (_, _) => { if (!editor.IsVisible) chooser.IsOpen = false; };
+        editor.IsVisibleChanged += (_, _) =>
+        {
+            if (editor.IsVisible) return;
+            chooser.IsOpen = false;
+            editor.CloseFormula();
+        };
         TextCompositionManager.AddPreviewTextInputStartHandler(editor, (_, args) =>
             composing = args.TextComposition.CompositionText.Length > 0);
         editor.LostKeyboardFocus += (_, _) => composing = false;
@@ -102,6 +106,7 @@ internal sealed partial class TextNoteView
     internal void Disconnect()
     {
         disconnected = true;
+        editor.CloseFormula();
         chooser.IsOpen = false;
         editor.Workspace.Changed -= WorkspaceChanged;
         editor.Document.Changing -= ForgetAbandonedMove;
@@ -173,8 +178,16 @@ internal sealed partial class TextNoteView
     {
         if (editor.IsReadOnly) return;
         editor.ExpandAll();
+        int count = block.Last - block.First;
+        bool multiple = editor.Model.AtLine(block.First).Last != block.Last;
+        bool reverse = editor.CaretOffset == editor.SelectionStart;
         editor.Model.Move(block, target);
-        Locate(block.Id);
+        if (multiple && editor.Model.Find(block.Id) is { } first)
+        {
+            var last = editor.Model.AtLine(first.First + count);
+            editor.SelectBlocks(reverse ? last : first, reverse ? first : last);
+        }
+        else Locate(block.Id);
     }
 
     private void MoveBy(NoteBlock block, int delta)
@@ -186,13 +199,7 @@ internal sealed partial class TextNoteView
 
     private IEnumerable<(string Name, Action Run)> Commands(NoteBlock block)
     {
-        yield return ("复制块引用", () =>
-        {
-            if (Flush?.Invoke() == false) return;
-            IndexDocument();
-            if (editor.Workspace.Resolve(new(editor.NoteId, block.Id)) is { } result)
-                editor.CopyLink(result.Markdown);
-        });
+        yield return ("复制块引用", () => CopyReference(block));
         if (block.Kind == BlockKind.Heading && editor.Model.SectionEnd(block) > block.Last)
             yield return ("折叠或展开章节", () => editor.ToggleSection(block));
         if (editor.IsReadOnly) yield break;
@@ -210,10 +217,21 @@ internal sealed partial class TextNoteView
         yield return ("删除块", () => { editor.Model.Remove(block); FocusEditor(); });
     }
 
+    private void CopyReference(NoteBlock block)
+    {
+        if (Flush?.Invoke() == false) return;
+        IndexDocument();
+        if (editor.Workspace.Resolve(new(editor.NoteId, block.Id)) is { } result)
+            editor.CopyLink(result.Markdown);
+    }
+
     private void Duplicate(NoteBlock block)
     {
         editor.Model.Duplicate(block);
-        editor.ScrollToBlock(editor.Model.AtLine(block.Last + 1), true);
+        var copy = editor.Model.AtLine(block.Last + 1);
+        if (editor.Model.AtLine(block.First).Last != block.Last)
+            editor.SelectBlocks(copy, editor.Model.AtLine(block.Last + block.Last - block.First + 1));
+        else editor.ScrollToBlock(copy, true);
     }
 
     private void CreateTask(NoteBlock block)
@@ -229,45 +247,64 @@ internal sealed partial class TextNoteView
         else ShowNotice("无法创建待办。");
     }
 
-    private static readonly Regex BlockPrefix = new(@"^\s*(?:#{1,6}|>|[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?");
-
-    private static readonly (string Name, string Text)[] Styles =
-    [
-        ("正文", ""), ("一级标题", "# "), ("二级标题", "## "), ("三级标题", "### "),
-        ("无序列表", "- "), ("有序列表", "1. "), ("待办复选框", "- [ ] "), ("引用段落", "> "),
-        ("分割线", "---\n"), ("代码块", "```\n\n```\n"), ("表格", "| 列一 | 列二 |\n| --- | --- |\n|  |  |\n")
-    ];
-
-    private bool HandleBlockKey(KeyEventArgs args)
+    private bool HandleBlockKey(Key key, ModifierKeys mods)
     {
-        var mods = Keyboard.Modifiers;
-        var key = args.Key == Key.System ? args.SystemKey : args.Key;
         if (editor.SourceMode) return false;
-        if (NoteTableCell.From(args.OriginalSource) != null && !(mods == ModifierKeys.Control && key == Key.K)) return false;
-        if (editor.HandleBlockSelection(key, mods)) return args.Handled = true;
+        if (editor.HandleBlockSelection(key, mods)) return true;
         if (mods == ModifierKeys.Control && key == Key.A)
         {
             editor.SelectBlockOrDocument();
-            return args.Handled = true;
+            return true;
         }
         if (editor.IsReadOnly) return false;
-        if (mods == ModifierKeys.None && key == Key.Back && (editor.BackIntoTable() || ClearBlockPrefix()))
-            return args.Handled = true;
+        if (mods == ModifierKeys.None && key == Key.Back && (editor.BackIntoTable() || editor.ClearBlockPrefix()))
+            return true;
+        const ModifierKeys ctrlShift = ModifierKeys.Control | ModifierKeys.Shift;
+        const ModifierKeys ctrlAlt = ModifierKeys.Control | ModifierKeys.Alt;
+        string? prefix = (mods, key) switch
+        {
+            (ctrlAlt, Key.D0) => "",
+            (ctrlAlt, >= Key.D1 and <= Key.D6) => new string('#', key - Key.D0) + " ",
+            (ModifierKeys.Control, Key.L) => "- [ ] ",
+            (ctrlShift, Key.D7) => "1. ",
+            (ctrlShift, Key.D8) => "- ",
+            (ctrlShift, Key.D9) => "> ",
+            (ModifierKeys.Control, Key.O) => MarkdownEditorCore.Table,
+            (ctrlShift, Key.K) => MarkdownEditorCore.Fence,
+            _ => null
+        };
+        if (prefix != null)
+        {
+            ApplyBlockStyle(prefix, new(editor.SelectionStart, editor.SelectionStart + editor.SelectionLength), false, true);
+            return true;
+        }
+        if (mods == ctrlShift && key == Key.L) { editor.ToggleTask(); return true; }
+        if (mods == ctrlShift && key == Key.C)
+        {
+            CopyReference(editor.CurrentBlock);
+            return true;
+        }
+        if (mods == ModifierKeys.Control && key is Key.Up or Key.Down && editor.CurrentBlock is { Kind: BlockKind.Heading } heading)
+        {
+            editor.SetSectionFolded(heading, key == Key.Up);
+            return true;
+        }
         if (mods == ModifierKeys.Control && key is Key.K or Key.OemQuestion)
             Choose(key == Key.K ? "文档" : "命令");
-        else if (mods == ModifierKeys.Control && key == Key.D) Duplicate(editor.CurrentBlock);
-        else if (mods == ModifierKeys.Alt && key is Key.Up or Key.Down)
-            MoveBy(editor.CurrentBlock, key == Key.Up ? -1 : 1);
+        else if (mods == ModifierKeys.Alt && key == Key.OemOpenBrackets) Choose("内容块");
+        else if (mods == ModifierKeys.Control && key == Key.D) Duplicate(editor.SelectedBlocks());
+        else if (mods is ModifierKeys.Alt or ctrlShift && key is Key.Up or Key.Down)
+            MoveBy(editor.SelectedBlocks(), key == Key.Up ? -1 : 1);
         else if (mods == (ModifierKeys.Control | ModifierKeys.Shift) && key is Key.A or Key.B)
         {
-            var block = editor.CurrentBlock;
+            var block = editor.SelectedBlocks();
             var line = editor.Document.GetLineByNumber(key == Key.B ? block.First : block.Last);
             string newline = ICSharpCode.AvalonEdit.Document.TextUtilities.GetNewLineFromDocument(editor.Document, line.LineNumber);
             editor.Document.Insert(key == Key.B ? block.Start : block.End, newline);
             editor.Select(key == Key.B ? block.Start : block.End + newline.Length, 0);
             editor.TextArea.Caret.BringCaretToView();
         }
-        else if (mods == ModifierKeys.Shift && key == Key.Enter && editor.CurrentBlock.Kind is not (BlockKind.Code or BlockKind.Table))
+        else if (mods == ModifierKeys.Shift && key == Key.Enter && editor.CurrentBlock.Kind is not (BlockKind.Code or BlockKind.Table or BlockKind.Formula))
         {
             var range = editor.SelectedRange();
             editor.Model.Break(range.Start, range.End - range.Start);
@@ -280,19 +317,6 @@ internal sealed partial class TextNoteView
             editor.IndentList(mods == ModifierKeys.Shift);
         }
         else return false;
-        return args.Handled = true;
-    }
-
-    private bool ClearBlockPrefix()
-    {
-        if (editor.SelectionLength != 0) return false;
-        var block = editor.CurrentBlock;
-        if (block.Kind is not (BlockKind.Heading or BlockKind.List or BlockKind.Task or BlockKind.Quote)) return false;
-        var line = editor.Document.GetLineByNumber(block.First);
-        var prefix = BlockPrefix.Match(editor.Document.GetText(line));
-        if (!prefix.Success || editor.CaretOffset != block.Start + prefix.Length) return false;
-        if (block.Kind is BlockKind.List or BlockKind.Task && block.Level > 0) editor.IndentList(true);
-        else editor.Document.Remove(block.Start, prefix.Length);
         return true;
     }
 
@@ -339,7 +363,7 @@ internal sealed partial class TextNoteView
             }
             else if (editor.CanFormat(line))
             {
-                int prefix = BlockPrefix.Match(editor.Document.GetText(line)).Length;
+                int prefix = MarkdownEditorCore.Prefix.Match(editor.Document.GetText(line)).Length;
                 if (range.Start < line.Offset + prefix)
                     range = new NoteMarkup.EditRange(line.Offset + prefix, line.Offset + prefix);
             }
@@ -383,46 +407,53 @@ internal sealed partial class TextNoteView
         button.BringIntoView();
     }
 
-    private void ApplyBlockStyle(string prefix)
+    private void ApplyBlockStyle(string prefix, NoteMarkup.EditRange range, bool typed, bool toggle = false)
     {
+        if (editor.IsReadOnly || editor.SourceMode) return;
         var doc = editor.Document;
-        int first = doc.GetLineByOffset(queryRange.Start).LineNumber;
-        int last = doc.GetLineByOffset(Math.Max(queryRange.Start, queryRange.End - 1)).LineNumber;
-        bool typed = mode == "插入块";
+        int first = doc.GetLineByOffset(range.Start).LineNumber;
+        int last = doc.GetLineByOffset(Math.Max(range.Start, range.End - 1)).LineNumber;
         if (Enumerable.Range(first, last - first + 1).Any(n => !editor.CanFormat(doc.GetLineByNumber(n)))) return;
         using (doc.RunUpdate())
         {
-            if (typed) doc.Remove(queryRange.Start, 1);
+            if (typed) doc.Remove(range.Start, range.End - range.Start);
             if (!prefix.Contains('\n'))
             {
-                for (int n = last; n >= first; n--)
-                {
-                    var line = doc.GetLineByNumber(n);
-                    int count = BlockPrefix.Match(doc.GetText(line)).Length;
-                    doc.Replace(line.Offset, count, prefix);
-                }
-                editor.Select(doc.GetLineByNumber(last).EndOffset, 0);
+                editor.SetBlockPrefix(prefix, first, last, toggle);
             }
             else
             {
-                int offset = doc.GetLineByNumber(first).Offset;
-                if (prefix.StartsWith("```") && !typed && queryRange.End > queryRange.Start)
+                var firstLine = doc.GetLineByNumber(first);
+                var lastLine = doc.GetLineByNumber(last);
+                string nl = ICSharpCode.AvalonEdit.Document.TextUtilities.GetNewLineFromDocument(doc, first);
+                bool code = prefix == MarkdownEditorCore.Fence;
+                if (code && !typed && range.End > range.Start)
                 {
-                    doc.Insert(doc.GetLineByNumber(last).EndOffset, "\n```");
-                    doc.Insert(offset, "```\n");
+                    int offset = firstLine.Offset;
+                    string ticks = "```";
+                    var selectedText = doc.GetText(offset, lastLine.EndOffset - offset);
+                    while (selectedText.Contains(ticks)) ticks += "`";
+                    doc.Insert(lastLine.EndOffset, nl + ticks);
+                    doc.Insert(offset, ticks + nl);
+                    editor.Select(offset + ticks.Length + nl.Length, 0);
                 }
                 else
                 {
-                    if (prefix.StartsWith('|') && first > 1 && doc.GetLineByNumber(first-1).Length > 0)
-                        prefix = "\n" + prefix;
-                    if (prefix.Contains('|') && doc.GetLineByNumber(first).Length > 0) prefix += "\n";
-                    doc.Insert(offset, prefix);
+                    bool after = lastLine.Length != 0 && range.Start != firstLine.Offset;
+                    int offset = after ? lastLine.EndOffset : firstLine.Offset;
+                    bool gap = prefix == "---\n" && (after || firstLine.PreviousLine?.Length > 0);
+                    string before = (after ? nl : "") + (gap ? nl : "");
+                    var value = before + prefix.ReplaceLineEndings(nl);
+                    doc.Insert(offset, value);
+                    int place = offset + before.Length;
+                    editor.Select(code ? place + 3 + nl.Length : offset + value.Length, 0);
+                    first = doc.GetLineByOffset(place).LineNumber;
                 }
-                editor.Select(offset + (prefix.StartsWith("```") ? 4 : prefix.Length), 0);
             }
         }
         FocusEditor();
-        if (prefix.Contains('|')) editor.EnterTable(doc.GetLineByNumber(first + (prefix.StartsWith('\n') ? 1 : 0)).Offset);
+        if (prefix == MarkdownEditorCore.Table) editor.EnterTable(doc.GetLineByNumber(first).Offset);
+        else editor.TextArea.Caret.BringCaretToView();
     }
 
     private void RefreshChoices()
@@ -434,7 +465,7 @@ internal sealed partial class TextNoteView
             "查找" => "查找原文",
             "移动" => "移动到其他便签",
             "内容块" => "引用内容块或待办",
-            _ => "引用便签"
+            _ => "搜索便签，或粘贴网址、文件路径"
         };
         var query = queryBox.Text.Trim();
         selected = -1;
@@ -489,14 +520,28 @@ internal sealed partial class TextNoteView
                     if (name.Contains(query, StringComparison.CurrentCultureIgnoreCase))
                         Add(name, "当前块", run);
             }
-            foreach (var style in Styles.Where(item => item.Name.Contains(query)))
-                Add(style.Name, "", () => ApplyBlockStyle(style.Text));
+            foreach (var style in MarkdownEditorCore.Styles.Where(item => item.Name.Contains(query)))
+                Add(style.Name, MarkdownEditorCore.Shortcut(style.Text), () => ApplyBlockStyle(style.Text, queryRange, mode == "插入块"));
+            if ("行内公式 LaTeX".Contains(query, StringComparison.OrdinalIgnoreCase))
+                Add("行内公式", "Ctrl+M", () => editor.InsertFormula(false, mode == "插入块" ? queryRange : null));
+            if ("公式块 LaTeX".Contains(query, StringComparison.OrdinalIgnoreCase))
+                Add("公式块", "Ctrl+Alt+M", () => editor.InsertFormula(true, mode == "插入块" ? queryRange : null));
             if (editor.SelectionLength == 0 && "图像".Contains(query)) Add("图像", "", () => { Insert(""); ChooseImage(); });
             if ("文档引用".Contains(query)) Add("文档引用", "", () => { if (editor.SelectionLength == 0) Insert(""); Choose("文档"); });
             if ("内容块引用".Contains(query)) Add("内容块引用", "", () => { if (editor.SelectionLength == 0) Insert(""); Choose("内容块"); });
         }
         else
         {
+            if (mode == "文档" && NoteLink.TryAddress(query, selectedLabel, out var link))
+                Add("插入链接", link.Url, () =>
+                {
+                    if (queryCell == null) Insert(link.Source);
+                    else
+                    {
+                        RestoreCellSelection();
+                        queryCell.InsertLink(link.Label, link.Url, link.Source);
+                    }
+                });
             var results = mode == "查找"
                 ? editor.Workspace.Search(query, false).Concat(editor.Workspace.Search(query, true)).Take(60)
                 : editor.Workspace.Search(query, mode == "内容块")

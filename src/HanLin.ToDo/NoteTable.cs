@@ -119,7 +119,46 @@ internal sealed class NoteTable(TextDocument document, NoteMarkup.Row data)
         }
     }
 
+    internal bool Move(int row, int column, int dy, int dx)
+    {
+        if (Math.Abs(dx) + Math.Abs(dy) != 1 || row < 0 || row >= Rows || column < 0 || column >= Columns ||
+            row + dy < 0 || row + dy >= Rows || column + dx < 0 || column + dx >= Columns) return false;
+        if (dy != 0)
+        {
+            var first = document.GetLineByNumber(LineAt(Math.Min(row, row + dy)));
+            var last = document.GetLineByNumber(LineAt(Math.Max(row, row + dy)));
+            string a = document.GetText(first), b = document.GetText(last);
+            using (document.RunUpdate())
+            {
+                document.Replace(last.Offset, last.Length, a);
+                document.Replace(first.Offset, first.Length, b);
+            }
+            return true;
+        }
+        // Alignment belongs to the column, so swap the separator cells too.
+        RewriteColumns((fields, _) => (fields[column], fields[column + dx]) = (fields[column + dx], fields[column]));
+        return true;
+    }
+
+    internal void Align(int column, string rule)
+    {
+        var separator = document.GetLineByNumber(First + 1);
+        var fields = Fields(separator, null);
+        fields[column] = " " + rule + " ";
+        string updated = Join(fields);
+        if (updated != document.GetText(separator)) document.Replace(separator, updated);
+    }
+
     internal void ChangeColumn(int column, bool insert, int count = 1)
+    {
+        RewriteColumns((fields, separator) =>
+        {
+            if (insert) fields.InsertRange(column, Enumerable.Repeat(separator ? "---" : "   ", count));
+            else fields.RemoveRange(column, count);
+        });
+    }
+
+    private void RewriteColumns(Action<List<string>, bool> change)
     {
         var first = document.GetLineByNumber(First);
         var last = document.GetLineByNumber(First + Rows);
@@ -129,8 +168,7 @@ internal sealed class NoteTable(TextDocument document, NoteMarkup.Row data)
             bool separator = line.LineNumber == First + 1;
             var row = separator ? null : (TableRow)data.Table[IndexOf(line.LineNumber)];
             var fields = Fields(line, row);
-            if (insert) fields.InsertRange(column, Enumerable.Repeat(separator ? "---" : "   ", count));
-            else fields.RemoveRange(column, count);
+            change(fields, separator);
             lines.Add(Join(fields));
         }
         document.Replace(first.Offset, last.EndOffset - first.Offset,
