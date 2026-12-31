@@ -92,6 +92,7 @@ internal sealed partial class TextNoteView
             {
                 if (link.Span.Start >= range.End) break;
                 if (link.Span.Start < offset || link.Span.End >= range.End || string.IsNullOrEmpty(link.Url) ||
+                    (link.IsImage && NoteImage.IsData(link.Url)) ||
                     editor.LayoutModel.Tables.ContainsKey(editor.Document.GetLineByOffset(link.Span.Start).LineNumber) ||
                     NoteTarget.TryParse(link.Url, out _)) continue;
                 result.Append(text, offset - range.Start, link.Span.Start - offset);
@@ -121,8 +122,41 @@ internal sealed partial class TextNoteView
             return;
         }
         var paste = NoteMarkdown.Paste(text, data.GetData(DataFormats.Html, false) as string);
-        if (paste.Length > 0) ReplaceSelection(paste);
+        if (paste.Length > 0) ReplaceSelection(ImportEmbeddedImages(paste));
         else if (text.Length > 0) ReplaceSelection(text);
+        else
+        {
+            try
+            {
+                if (NoteImage.ClipboardPng(data) is { } png) InsertImage("截图.png", png);
+            }
+            catch (Exception ex) when (NoteImage.LoadFailed(ex))
+            {
+                ShowNotice("无法读取剪贴板中的图像。");
+            }
+        }
+    }
+
+    // Pasting a copied note should restore its attachments, not leave a long
+    // Base64 string in the text buffer on every subsequent keystroke.
+    private string ImportEmbeddedImages(string source)
+    {
+        if (!source.Contains("![") || !source.Contains("data:image/", StringComparison.OrdinalIgnoreCase))
+            return source;
+        var document = new ICSharpCode.AvalonEdit.Document.TextDocument(source);
+        var markup = new NoteMarkup(document);
+        StringBuilder? result = null;
+        int offset = 0;
+        foreach (var link in markup.Links)
+        {
+            if (!link.IsImage || link.Span.Start < offset ||
+                markup.Tables.ContainsKey(document.GetLineByOffset(link.Span.Start).LineNumber) ||
+                NoteImage.FromData(link.Url, NoteLink.Label(link)) is not { } image) continue;
+            result ??= new StringBuilder();
+            result.Append(source, offset, link.Span.Start - offset).Append(Attach(image));
+            offset = link.Span.End + 1;
+        }
+        return result?.Append(source, offset, source.Length - offset).ToString() ?? source;
     }
 
     private void SetupClipboard()
@@ -142,7 +176,9 @@ internal sealed partial class TextNoteView
             if (args.Command != ApplicationCommands.Paste || editor.IsReadOnly) return;
             try
             {
-                if (Clipboard.ContainsFileDropList() || Clipboard.ContainsText(TextDataFormat.Html))
+                if (Clipboard.ContainsFileDropList() || Clipboard.ContainsText(TextDataFormat.Html) ||
+                    (!editor.SourceMode && (Clipboard.ContainsImage() || Clipboard.ContainsData("PNG") ||
+                        Clipboard.ContainsData("image/png"))))
                     args.Handled = args.CanExecute = true;
             }
             catch (System.Runtime.InteropServices.ExternalException) { }

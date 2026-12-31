@@ -206,7 +206,9 @@ internal sealed class NoteMarkup
                     var lastCodeLine = document.GetLineByOffset(end - 1);
                     if (item is FencedCodeBlock { ClosingFencedCharCount: 0 } open)
                     {
-                        int lastNumber = Math.Min(document.LineCount, firstCodeLine.LineNumber + open.Lines.Count);
+                        // Markdig omits the final empty line of an unfinished top-level fence.
+                        int lastNumber = open.Parent is MarkdownDocument ? document.LineCount :
+                            Math.Min(document.LineCount, firstCodeLine.LineNumber + open.Lines.Count);
                         lastCodeLine = document.GetLineByNumber(lastNumber);
                         end = lastCodeLine.EndOffset;
                     }
@@ -222,6 +224,16 @@ internal sealed class NoteMarkup
                         if (fenced.ClosingFencedCharCount > 0 && closing != opening && document.GetText(closing).Trim().StartsWith(new string(fenced.FencedChar, 3)))
                             Add(closing.Offset, closing.EndOffset, "marker");
                     }
+                    break;
+                case LinkInline { IsImage: true } image when
+                    document.GetLineByOffset(start) == document.GetLineByOffset(end - 1) &&
+                    (NoteImage.IsData(image.Url) ||
+                     NoteMarkdown.LocalPath(image.Url) is { } path && NoteImage.Supports(path)):
+                    if (image.Reference != null) hasReferenceLinks = true;
+                    Links.Add(image);
+                    // Both ![](...) and ![label](...) occupy one visual column.
+                    wrappers.Add((start, start + 2, image.LastChild?.Span.End + 1 ?? start + 2, end));
+                    Add(start, end, "link", image.Url, image);
                     break;
                 case LinkInline link when link.FirstChild != null && link.LastChild != null:
                     if (link.Reference != null) hasReferenceLinks = true;

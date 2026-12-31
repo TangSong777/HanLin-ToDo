@@ -53,7 +53,8 @@ internal static class NoteMarkdown
             var root = doc.DocumentNode.SelectSingleNode("//body") ?? doc.DocumentNode;
             if (root.Descendants().Any(n => n.Name is "h1" or "h2" or "h3" or "h4" or "h5" or "h6"
                 or "strong" or "b" or "li" or "pre" or "blockquote" or "em" or "a" or "table" or "del" or "s" or "u"
-                or "math" or "annotation" or "mark" or "sup" or "sub" or "code" || n.Attributes["data-content"] != null))
+                or "math" or "annotation" or "mark" or "sup" or "sub" or "code" || n.Attributes["data-content"] != null ||
+                n.Name == "img" && NoteImage.IsData(n.Attributes["src"]?.Value)))
             {
                 var converted = FromHtml(root, 0);
                 if (!string.IsNullOrWhiteSpace(converted))
@@ -133,6 +134,11 @@ internal static class NoteMarkdown
             return "";
         if (node is HtmlTextNode text)
             return Regex.Replace(HtmlEntity.DeEntitize(text.Text), @"\s+", " ");
+        if (node.Name == "img" && node.Attributes["src"] is { } src && NoteImage.IsData(src.Value))
+        {
+            string alt = HtmlEntity.DeEntitize(node.GetAttributeValue("alt", "")).ReplaceLineEndings(" ");
+            return $"![{NoteLink.Escape(alt)}]({src.Value})";
+        }
         string? type = node.Attributes["data-type"]?.Value;
         bool display = node.HasClass("katex-display") || type == "NodeMathBlock" ||
             (node.Name == "math" && node.Attributes["display"]?.Value == "block");

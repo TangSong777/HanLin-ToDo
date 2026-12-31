@@ -34,7 +34,8 @@ internal sealed partial class TextNoteEditor
             if (BeginBottomPress(args)) return;
             if (args.ClickCount != 1 || Keyboard.Modifiers != ModifierKeys.None) return;
             press = (point, false, ObjectAt(point));
-            if (LinkAt(point) is { } link)
+            if (args.OriginalSource is not System.Windows.Controls.Image { Tag: TextNotePart } &&
+                LinkAt(point) is { } link)
                 pendingClick = (args.GetPosition(this), () => OpenLink(link.Symbol));
         };
         // Keep the native mouse capture and the actual insertion point at press.

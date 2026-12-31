@@ -217,7 +217,7 @@ internal sealed partial class TextNoteEditor : TextEditor
             view.GetPositionFloor(point + view.ScrollOffset) is not { } position) return null;
         int offset = Document.GetOffset(position.Location);
         return LineMarks(Document.GetLineByNumber(position.Line)).FirstOrDefault(mark =>
-            mark.Style == "link" && offset >= mark.Start && offset < mark.End);
+            mark.Style == "link" && mark.Link?.IsImage != true && offset >= mark.Start && offset < mark.End);
     }
 
     internal System.Windows.Controls.TextBlock LinkLabel(string label, string target, Action activate)
@@ -430,15 +430,25 @@ internal sealed partial class TextNoteEditor : TextEditor
             }
             foreach (var mark in owner.LineMarks(line))
             {
-                if (mark.Link is not { IsImage: false } link || link.Span.Length != mark.End - mark.Start) continue;
+                if (mark.Link is not { } link || link.Span.Length != mark.End - mark.Start) continue;
                 // One visual column for the entire link, including its hidden target.
                 // The document still owns the original Markdown for source mode and undo.
-                if (NoteTarget.TryParse(link.Url, out _))
+                if (link.IsImage && NoteImage.IsData(link.Url))
+                {
+                    objects[mark.Start] = (link.Span.Length, () =>
+                        NoteImage.FromData(link.Url, NoteLink.Label(link)) is { } image
+                            ? owner.displayAttachment(image, owner.LinkEdit(link))
+                            : Ui.Text("图像无法显示", 12, "MutedBrush"));
+                }
+                else if (NoteMarkdown.LocalPath(link.Url) is { } path && (!link.IsImage || NoteImage.Supports(path)))
+                {
+                    var label = NoteLink.Label(link);
+                    var part = label.Length == 0 ? NoteLink.FilePart(path) : new TextNotePart(label, path);
+                    objects[mark.Start] = (link.Span.Length, () => owner.displayAttachment(part, owner.LinkEdit(link)));
+                }
+                else if (!link.IsImage && NoteTarget.TryParse(link.Url, out _))
                     objects[mark.Start] = (link.Span.Length, () => owner.ReferenceView(link));
-                else if (NoteMarkdown.LocalPath(link.Url) is { } path)
-                    objects[mark.Start] = (link.Span.Length, () => owner.displayAttachment(
-                        new TextNotePart(NoteLink.Label(link), path), owner.LinkEdit(link)));
-                else if (!string.IsNullOrEmpty(link.Url))
+                else if (!link.IsImage && !string.IsNullOrEmpty(link.Url))
                     objects[mark.Start] = (link.Span.Length, () => owner.WebLink(mark));
             }
             if (!owner.SourceMode && owner.Markup.MathByLine.TryGetValue(line.LineNumber, out var items))

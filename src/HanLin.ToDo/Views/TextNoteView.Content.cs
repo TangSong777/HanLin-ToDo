@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -18,8 +19,6 @@ namespace HanLin.ToDo;
 
 internal sealed partial class TextNoteView
 {
-    private const int MaxImageBytes = 20 * 1024 * 1024;
-
     private static IEnumerable<TextNotePart> CaptureInlines(InlineCollection inlines)
     {
         foreach (var item in inlines)
@@ -65,23 +64,53 @@ internal sealed partial class TextNoteView
             try
             {
                 var image = CreateImage(part);
-                image.MouseLeftButtonDown += (_, args) =>
-                {
-                    if (args.ClickCount == 2)
-                        OpenPart(part);
-                    args.Handled = true;
-                };
                 BindAttachmentMenu(image, part, edit);
                 return image;
             }
-            catch (Exception ex) when (ex is IOException or FormatException or NotSupportedException or ArgumentException)
+            catch (Exception ex) when (NoteImage.LoadFailed(ex))
             {
-                return Ui.Text("图像无法显示", 12, "MutedBrush");
+                var fallback = Ui.Text("图像无法显示", 12, "MutedBrush");
+                BindAttachmentMenu(fallback, part, edit);
+                return fallback;
             }
         }
         var link = editor.LinkLabel(part.Text, part.Path!, () => OpenPart(part));
+        if (!editor.SourceMode && part.Path is { } path && NoteImage.Supports(path))
+        {
+            var host = new Border { Child = link, Cursor = Cursors.Hand };
+            BindAttachmentMenu(host, part, edit);
+            _ = PreviewFileImage(host, part, path);
+            return host;
+        }
         BindAttachmentMenu(link, part, edit);
         return link;
+    }
+
+    // AvalonEdit can recreate the same line repeatedly during a resize. Share
+    // in-flight reads and keep decoded pixels only while a view uses them.
+    private readonly Dictionary<string, Task<BitmapImage?>> loadingImages = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, WeakReference<BitmapImage>> fileImages = new(StringComparer.OrdinalIgnoreCase);
+
+    private async Task PreviewFileImage(Border host, TextNotePart part, string path)
+    {
+        if (fileImages.TryGetValue(path, out var weak) && weak.TryGetTarget(out var cached))
+        {
+            host.Child = CreateImage(part, cached);
+            return;
+        }
+        if (!loadingImages.TryGetValue(path, out var read))
+            loadingImages[path] = read = Task.Run(() => NoteImage.ReadFile(path));
+        var bitmap = await read.ConfigureAwait(false);
+        // The first layout can run before WPF installs its synchronization context.
+        // A completed read can only replace its own placeholder, never document text.
+        await Dispatcher.InvokeAsync(() =>
+        {
+            if (loadingImages.GetValueOrDefault(path) == read) loadingImages.Remove(path);
+            if (bitmap == null || disconnected) return;
+            if (fileImages.Count >= 96) fileImages.Remove(fileImages.Keys.First());
+            fileImages[path] = new(bitmap);
+            host.Child = CreateImage(part, bitmap);
+        });
     }
 
     private void BindAttachmentMenu(FrameworkElement target, TextNotePart part, Action<string?> edit)
@@ -191,26 +220,34 @@ internal sealed partial class TextNoteView
         try
         {
             using var source = File.OpenRead(chooser.FileName);
-            if (source.Length is <= 0 or > MaxImageBytes)
+            if (source.Length is <= 0 or > NoteImage.MaxBytes)
             {
                 ShowNotice("请选择不超过 20 MB 的图像。");
                 return;
             }
             byte[] bytes = new byte[(int)source.Length];
             source.ReadExactly(bytes);
-            var part = new TextNotePart(Path.GetFileName(chooser.FileName), Image: bytes);
-            ReplaceSelection(Attach(part));
+            InsertImage(Path.GetFileName(chooser.FileName), bytes);
             FocusEditor();
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or NotSupportedException)
+        catch (Exception ex) when (NoteImage.LoadFailed(ex))
         {
             ShowNotice("无法读取图像。");
         }
     }
 
-    // A layout pass can replace the Image element while the same attachment is still visible.
-    // Share only the frozen bitmap. The source stays full resolution and the Image
-    // element performs the responsive fit inside the current text viewport.
+    private void InsertImage(string name, byte[] bytes)
+    {
+        if (bytes.Length is 0 or > NoteImage.MaxBytes)
+        {
+            ShowNotice("请选择不超过 20 MB 的图像。");
+            return;
+        }
+        // Validate before replacing the selection. Retain the original bytes for saving and opening.
+        Bitmap(bytes);
+        ReplaceSelection(Attach(new TextNotePart(name, Image: bytes)));
+    }
+
     private readonly ConditionalWeakTable<byte[], WeakReference<BitmapImage>> bitmaps = new();
 
     private BitmapImage Bitmap(byte[] bytes)
@@ -218,28 +255,25 @@ internal sealed partial class TextNoteView
         if (bitmaps.TryGetValue(bytes, out var cached) && cached.TryGetTarget(out var bitmap))
             return bitmap;
         using var stream = new MemoryStream(bytes, writable: false);
-        var source = new BitmapImage();
-        source.BeginInit();
-        source.StreamSource = stream;
-        source.CacheOption = BitmapCacheOption.OnLoad;
-        source.EndInit();
-        source.Freeze();
+        var source = NoteImage.Decode(stream);
         bitmaps.AddOrUpdate(bytes, new(source));
         return source;
     }
 
-    private Image CreateImage(TextNotePart part)
+    private Image CreateImage(TextNotePart part, BitmapImage? preview = null)
     {
         var image = new Image
         {
-            Source = Bitmap(part.Image!), Tag = part,
-            Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left,
-            Cursor = Cursors.Hand, ToolTip = part.Text
+            Source = preview ?? Bitmap(part.Image!), Tag = part,
+            Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Cursor = Cursors.Hand, ToolTip = part.Path ?? part.Text
         };
-        // Keep the original aspect ratio and let the available editor width be
-        // the only upper bound. The binding updates when the sticky note is
-        // resized, so a large image never remains a fixed thumbnail or overflows
-        // the text viewport.
+        image.MouseLeftButtonDown += (_, args) =>
+        {
+            if (args.ClickCount == 2) OpenPart(part);
+            args.Handled = true;
+        };
         image.SetBinding(FrameworkElement.MaxWidthProperty, new System.Windows.Data.Binding(nameof(ActualWidth))
         {
             Source = editor.TextArea.TextView
@@ -256,7 +290,7 @@ internal sealed partial class TextNoteView
             if (part.Image is { } bytes)
             {
                 var extension = Path.GetExtension(part.Text).ToLowerInvariant();
-                if (extension is not (".png" or ".jpg" or ".jpeg" or ".gif" or ".bmp" or ".tif" or ".tiff" or ".ico"))
+                if (!NoteImage.Supports(part.Text))
                 {
                     ShowNotice("这个图像格式无法交给默认应用打开。");
                     return;

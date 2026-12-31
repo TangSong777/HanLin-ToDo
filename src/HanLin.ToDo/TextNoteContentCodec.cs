@@ -40,7 +40,7 @@ internal static class TextNoteContentCodec
         if (part.Path != null) return filePaths ? part.Path : NoteLink.FileMarkdown(part);
         var type = System.IO.Path.GetExtension(part.Text).TrimStart('.').ToLowerInvariant();
         if (type == "jpg") type = "jpeg";
-        return $"![{part.Text}](data:image/{type};base64,{Convert.ToBase64String(part.Image!)})";
+        return $"![{NoteLink.Escape(part.Text)}](data:image/{type};base64,{Convert.ToBase64String(part.Image!)})";
     });
 
     private static TextNotePart[] CaptureLine(string line, TextNoteAttachmentCatalog attachments)
