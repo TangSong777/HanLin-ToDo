@@ -8,6 +8,7 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using HanLin.Base;
 
 namespace HanLin.ToDo;
 
@@ -110,8 +111,8 @@ internal sealed partial class TextNoteView : DesktopNoteView
         formats.Children.Add(Ui.Button("插入图像", ChooseImage, "image"));
         formats.Children.Add(Ui.Button("行内公式 (Ctrl+M)", () => editor.InsertFormula(false), "math"));
         formats.Children.Add(sourceButton);
-        formats.Children.Add(Ui.Button("插入链接或引用 (Ctrl+K)", () => Choose("文档"), "paperclip"));
-        formats.Children.Add(Ui.Button("块操作 (Ctrl+/)", () => Choose("命令"), "plus"));
+        formats.Children.Add(Ui.Button("插入链接或引用 (Ctrl+K)", () => Choose("文档"), "link"));
+        formats.Children.Add(Ui.Button("块操作 (Ctrl+/)", () => Choose("命令"), "blocks"));
         sourceButton.Click += (_, _) => ToggleSource();
         var footer = new DockPanel();
         DockPanel.SetDock(ResizeGrip, Dock.Right);
@@ -124,7 +125,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
         footer.Children.Add(formats);
         footer.SizeChanged += (_, args) =>
         {
-            bool compact = args.NewSize.Width < formats.Children.Count * 30 + 30;
+            bool compact = args.NewSize.Width < (formats.Children.Count + 1) * Metrics.SizeCompact;
             formats.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
             more.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
         };

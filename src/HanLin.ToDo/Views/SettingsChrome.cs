@@ -2,6 +2,7 @@ using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using HanLin.Base;
 
 namespace HanLin.ToDo;
 
@@ -9,24 +10,24 @@ internal static class SettingsChrome
 {
     internal static Border Frame(FrameworkElement content)
     {
-        var surface = new Border { CornerRadius = new(9), Child = content };
+        var surface = new Border { CornerRadius = new(Metrics.RadiusInner), Child = content };
         surface.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
         surface.SizeChanged += (_, args) => content.Clip =
-            new RectangleGeometry(new Rect(args.NewSize), 9, 9);
+            new RectangleGeometry(new Rect(args.NewSize), Metrics.RadiusInner, Metrics.RadiusInner);
         RenderOptions.SetClearTypeHint(surface, ClearTypeHint.Enabled);
-        var frame = new Border { CornerRadius = new(11), Padding = new(2), Child = surface };
+        var frame = new Border { CornerRadius = new(Metrics.RadiusWindow), Padding = new(Metrics.SizeFrame), Child = surface };
         frame.SetResourceReference(Border.BackgroundProperty, "WindowOutlineBrush");
         return frame;
     }
 
     internal static Border Header(Window window, string title, Action dismiss)
     {
-        var caption = new DockPanel { Height = 45, Margin = new(18, 0, 10, 0) };
+        var caption = new DockPanel { Height = Metrics.SizeCaption - Metrics.SizeStroke, Margin = new(18, 0, 10, 0) };
         var close = Ui.CaptionClose("关闭", dismiss);
         close.ToolTip = "关闭（Esc）";
         DockPanel.SetDock(close, Dock.Right);
         caption.Children.Add(close);
-        caption.Children.Add(new Image { Source = Ui.AppIcon(32), Width = 26, Height = 26, Margin = new(0, 0, 8, 0) });
+        caption.Children.Add(new Image { Source = Ui.AppIcon(32), Width = Metrics.SizeMark, Height = Metrics.SizeMark, Margin = new(0, 0, 8, 0) });
         var name = Ui.Heading(title, 18);
         name.VerticalAlignment = VerticalAlignment.Center;
         name.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -52,8 +53,8 @@ internal static class SettingsChrome
         fields.Children.Add(heading);
         var card = new Border
         {
-            Child = fields, CornerRadius = new(8), BorderThickness = new(1),
-            Margin = new(0, page.Children.Count == 0 ? 0 : 10, 0, 0), Padding = new(14, 10, 14, 12)
+            Child = fields, CornerRadius = new(Metrics.RadiusCard), BorderThickness = new(1),
+            Margin = new(0, page.Children.Count == 0 ? 0 : 10, 0, 0), Padding = new(Metrics.SpaceCard, Metrics.SpaceRow, Metrics.SpaceCard, Metrics.SpaceMd)
         };
         card.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
         card.SetResourceReference(Border.BorderBrushProperty, "EdgeBrush");

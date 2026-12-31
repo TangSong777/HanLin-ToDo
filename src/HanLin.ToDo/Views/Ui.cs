@@ -8,12 +8,13 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using HanLin.Base;
 
 namespace HanLin.ToDo;
 
 internal static partial class Ui
 {
-    public const int FastMotion = 130;
+    public const int FastMotion = Metrics.MotionFast;
     private static readonly Lazy<FontFamily?> YueHei = new(() => Fonts.SystemFontFamilies.FirstOrDefault(family =>
         (family.Source is "MF YueHei (Noncommercial)" or "造字工房悦黑（非商用）") &&
         new Typeface(family, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal)
@@ -396,8 +397,7 @@ internal static partial class Ui
         {
             button.Content = Glyph(icon);
             button.ToolTip = label;
-            button.Width = 30;
-            button.Height = 30;
+            button.Width = button.Height = Metrics.SizeCompact;
             button.Padding = new Thickness(0);
         }
         AutomationProperties.SetName(button, label);
@@ -419,13 +419,13 @@ internal static partial class Ui
         {
             Tag = icon,
             Data = GlyphGeometry(icon),
-            StrokeThickness = icon == "dots" ? 2.2 : 1.25,
+            StrokeThickness = icon == "dots" ? 2.2 : Metrics.SizePen,
             StrokeLineJoin = PenLineJoin.Round,
             StrokeStartLineCap = PenLineCap.Round,
             StrokeEndLineCap = PenLineCap.Round,
             Stretch = Stretch.Uniform,
-            Width = 14,
-            Height = 14
+            Width = Metrics.SizeIcon,
+            Height = Metrics.SizeIcon
         };
         path.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "MutedBrush");
         return path;
@@ -440,88 +440,12 @@ internal static partial class Ui
         {
             if (GlyphCache.TryGetValue(icon, out var cached))
                 return cached;
-            var geometry = Geometry.Parse(GlyphData(icon));
+            var geometry = Geometry.Parse(NoteResources.Glyph(icon));
             geometry.Freeze();
             GlyphCache[icon] = geometry;
             return geometry;
         }
     }
-
-    private static string GlyphData(string icon) =>
-        icon switch
-        {
-            "archive" => "M 1.5,2 H 12.5 V 5 H 1.5 Z M 2.5,5 V 12 H 11.5 V 5 M 5.5,7.5 H 8.5",
-            "plus" => "M 2,7 H 12 M 7,2 V 12",
-            "lock" => "M 4,6 V 4 A 3,3 0 0 1 10,4 V 6 M 2.5,6 H 11.5 V 12.5 H 2.5 Z",
-            "unlock" => "M 4,6 V 3.7 A 3,3 0 0 1 9.7,2.6 M 2.5,6 H 11.5 V 12.5 H 2.5 Z",
-            "settings" => "M 1,3.5 H 4 M 7,3.5 H 13 M 4,2 H 7 V 5 H 4 Z M 1,10.5 H 7 M 10,10.5 H 13 M 7,9 H 10 V 12 H 7 Z",
-            "pencil" => "M 2,9.4 L 9.7,1.7 L 12.3,4.3 L 4.5,12 L 1.4,12.6 Z M 8.1,3.3 L 10.7,5.9",
-            "resize" => "M 5,11 L 11,5 M 9,11 L 11,9",
-            "close" => "M 4,4 L 10,10 M 10,4 L 4,10",
-            "search" => "M 9,6 A 3.5,3.5 0 1 1 2,6 A 3.5,3.5 0 1 1 9,6 M 8,9 L 12,13",
-            "pin" => "M 8.4,1.8 L 12.2,5.6 L 10.5,6.2 L 8.7,8 L 8.7,10.1 L 4,5.3 L 6.1,5.3 L 7.9,3.5 Z M 6.3,7.6 L 2.2,11.8",
-            "dots" => "M 7,2.7 h .1 M 7,7 h .1 M 7,11.3 h .1",
-            "copy" => "M 4.8,4.7 H 11.8 V 12 H 4.8 Z M 9.5,2.3 H 2.2 V 9.7",
-            "trash" => "M 2.1,4.3 H 11.9 M 4.8,4.3 V 2.5 H 9.2 V 4.3 M 3.4,4.3 L 4.2,11.8 H 9.8 L 10.6,4.3 M 6.1,6.5 V 9.5 M 7.9,6.5 V 9.5",
-            "eye" => "M 1.3,7 C 4.2,2.2 9.8,2.2 12.7,7 C 9.8,11.8 4.2,11.8 1.3,7 Z M 8.5,7 A 1.5,1.5 0 0 1 5.5,7 A 1.5,1.5 0 0 1 8.5,7 Z",
-            "eye-off" => "M 1.3,7 C 2,5.8 3,4.8 4.1,4.3 M 6.2,3.5 C 8.8,3.2 11.1,4.5 12.7,7 C 12,8.2 11,9.2 9.9,9.7 M 7.8,10.5 C 5.2,10.8 2.9,9.5 1.3,7 M 2,2 L 12,12",
-            "file" => "M 3,1.4 H 8.2 L 11,4.2 V 12.6 H 3 Z M 8.2,1.4 V 4.2 H 11 M 5.2,7 H 8.8 M 5.2,9.5 H 8.8",
-            "image" => "M 1.5,2.5 H 12.5 V 11.5 H 1.5 Z M 2,10 L 5,7 L 7,9 L 9,6 L 12,9",
-            "bold" => "M 4,2.5 H 7 A 2.2,2.2 0 0 1 7,6.9 H 4 M 4,2.5 V 11.5 H 7.7 A 2.3,2.3 0 0 0 7.7,6.9 H 7",
-            "math" => "M 11.8,3.8 V 2 H 2.2 L 7,7 L 2.2,12 H 11.8 V 10.2",
-            "math-block" => "M 1,1 H 13 V 13 H 1 Z M 9.5,4 H 4.5 L 7.5,7 L 4.5,10 H 9.5",
-            "italic" => "M 6.6,2.5 H 11 M 8.8,2.5 L 5.2,11.5 M 3,11.5 H 7.4",
-            "underline" => "M 3.7,2.4 V 6.6 A 3.3,3.3 0 0 0 10.3,6.6 V 2.4 M 2.8,12 H 11.2",
-            "paperclip" => "M 10.6,3.2 L 4.2,9.6 A 2.9,2.9 0 0 0 8.3,13.7 L 12,10 A 4.4,4.4 0 0 0 5.8,3.8 L 2.6,7",
-            "exit" => "M 6,2 H 2.5 V 12 H 6 M 5,7 H 12 M 9.5,4.5 L 12,7 L 9.5,9.5",
-            "chevron" => "M 3,5 L 7,9 L 11,5",
-            "undo" => "M 5,1.5 L 1.5,5 L 5,8.5 M 2,5 H 9 A 3.5,3.5 0 0 1 9,12 H 5",
-            "redo" => "M 9,1.5 L 12.5,5 L 9,8.5 M 12,5 H 5 A 3.5,3.5 0 0 0 5,12 H 9",
-            "cut" => "M 5,9 L 12,1.5 M 5,5 L 12,12.5 M 5.5,3.5 A 2,2 0 1 1 1.5,3.5 A 2,2 0 1 1 5.5,3.5 M 5.5,10.5 A 2,2 0 1 1 1.5,10.5 A 2,2 0 1 1 5.5,10.5",
-            "paste" => "M 4.8,2.5 H 2.2 V 12.5 H 11.8 V 2.5 H 9.2 M 4.8,1.2 H 9.2 V 4 H 4.8 Z M 5,7 H 9 M 5,9.4 H 8",
-            "select" => "M 1.5,4 V 1.5 H 4 M 10,1.5 H 12.5 V 4 M 12.5,10 V 12.5 H 10 M 4,12.5 H 1.5 V 10 M 4.5,7 L 6.3,8.8 L 9.7,5.2",
-            "markdown" => "M 1,10.5 V 3.5 L 4,7.5 L 7,3.5 V 10.5 M 11,3.5 V 10.5 M 9,8.5 L 11,10.5 L 13,8.5",
-            "link" => "M 6.3,4.3 L 8.1,2.5 A 2.5,2.5 0 0 1 11.6,6 L 9.8,7.8 M 7.7,9.7 L 5.9,11.5 A 2.5,2.5 0 0 1 2.4,8 L 4.2,6.2 M 5.2,8.8 L 8.8,5.2",
-            "unlink" => "M 7.5,3.1 L 8.1,2.5 A 2.5,2.5 0 0 1 11.6,6 L 11,6.6 M 6.5,10.9 L 5.9,11.5 A 2.5,2.5 0 0 1 2.4,8 L 3,7.4 M 1.5,1.5 L 12.5,12.5",
-            "blocks" => "M 1.5,1.5 H 5.5 V 5.5 H 1.5 Z M 8.5,1.5 H 12.5 V 5.5 H 8.5 Z M 1.5,8.5 H 5.5 V 12.5 H 1.5 Z M 8.5,8.5 H 12.5 V 12.5 H 8.5 Z",
-            "system" => "M 1.2,2 H 12.8 V 10 H 1.2 Z M 7,10 V 12.5 M 4.5,12.5 H 9.5",
-            "sun" => "M 9.7,7 A 2.7,2.7 0 1 1 4.3,7 A 2.7,2.7 0 1 1 9.7,7 M 7,1 V 2.2 M 7,11.8 V 13 M 1,7 H 2.2 M 11.8,7 H 13 M 2.7,2.7 L 3.6,3.6 M 10.4,10.4 L 11.3,11.3 M 2.7,11.3 L 3.6,10.4 M 10.4,3.6 L 11.3,2.7",
-            "moon" => "M 6,1.5 A 5.6,5.6 0 1 0 12.5,8 A 5,5 0 0 1 6,1.5 Z",
-            "folder" => "M 1.2,11.5 V 2.5 H 5.4 L 7.2,4.3 H 12.8 V 11.5 Z M 1.2,6 H 12.8",
-            "open" => "M 5.5,2 H 1.8 V 12.2 H 12 V 8.5 M 6,8 L 12.3,1.7 M 8,1.7 H 12.3 V 6",
-            "refresh" => "M 12,5.5 A 5.2,5.2 0 1 0 11.8,9 M 12,1.8 V 5.5 H 8.4",
-            "embed" => "M 4.5,1.5 H 1.5 V 12.5 H 4.5 M 9.5,1.5 H 12.5 V 12.5 H 9.5 M 4.5,5.2 H 9.5 M 4.5,8.8 H 8",
-            "align-left" => "M 1.5,2.5 H 12.5 M 1.5,5.5 H 8.5 M 1.5,8.5 H 12.5 M 1.5,11.5 H 8.5",
-            "align-center" => "M 1.5,2.5 H 12.5 M 3.5,5.5 H 10.5 M 1.5,8.5 H 12.5 M 3.5,11.5 H 10.5",
-            "align-right" => "M 1.5,2.5 H 12.5 M 5.5,5.5 H 12.5 M 1.5,8.5 H 12.5 M 5.5,11.5 H 12.5",
-            "up" => "M 7,12.5 V 1.5 M 2.8,5.7 L 7,1.5 L 11.2,5.7",
-            "down" => "M 7,1.5 V 12.5 M 2.8,8.3 L 7,12.5 L 11.2,8.3",
-            "left" => "M 12.5,7 H 1.5 M 5.7,2.8 L 1.5,7 L 5.7,11.2",
-            "right" => "M 1.5,7 H 12.5 M 8.3,2.8 L 12.5,7 L 8.3,11.2",
-            "row-above" => "M 1.5,8 H 12.5 V 12 H 1.5 Z M 5,3.5 H 9 M 7,1.5 V 5.5",
-            "row-below" => "M 1.5,2 H 12.5 V 6 H 1.5 Z M 5,10.5 H 9 M 7,8.5 V 12.5",
-            "column-left" => "M 8,1.5 H 12 V 12.5 H 8 Z M 1.5,7 H 5.5 M 3.5,5 V 9",
-            "column-right" => "M 2,1.5 H 6 V 12.5 H 2 Z M 8.5,7 H 12.5 M 10.5,5 V 9",
-            "remove-row" => "M 1.5,2 H 12.5 V 6 H 1.5 Z M 4,10 H 10",
-            "remove-column" => "M 2,1.5 H 6 V 12.5 H 2 Z M 8.5,7 H 12.5",
-            "calendar" => "M 1.5,3 H 12.5 V 12.5 H 1.5 Z M 1.5,6 H 12.5 M 4.5,1.5 V 4 M 9.5,1.5 V 4",
-            "clock" => "M 12.5,7 A 5.5,5.5 0 1 1 1.5,7 A 5.5,5.5 0 1 1 12.5,7 M 7,3.8 V 7 L 9.5,8.5",
-            "done" => "M 12.5,7 A 5.5,5.5 0 1 1 1.5,7 A 5.5,5.5 0 1 1 12.5,7 M 4.4,7 L 6.3,8.9 L 9.8,5.4",
-            "sort" => "M 4,1.5 V 12.5 M 1.5,4 L 4,1.5 L 6.5,4 M 10,12.5 V 1.5 M 7.5,10 L 10,12.5 L 12.5,10",
-            "move" => "M 7,1.5 H 2 V 12.5 H 7 M 6,7 H 13 M 10,4 L 13,7 L 10,10",
-            "heading" => "M 2.5,2 V 12 M 11.5,2 V 12 M 2.5,7 H 11.5",
-            "bullets" => "M 1.5,2.5 H 2.3 M 1.5,7 H 2.3 M 1.5,11.5 H 2.3 M 5,2.5 H 12.5 M 5,7 H 12.5 M 5,11.5 H 12.5",
-            "numbered" => "M 1.2,2.5 L 2.6,1.5 V 5 M 1,9 Q 2.4,7 3.6,9 L 1,12 H 4 M 6,3.5 H 13 M 6,10.5 H 13",
-            "quote" => "M 5.5,8 H 1.5 V 4 H 5.5 V 8 Q 5.5,10 3,11 M 12,8 H 8 V 4 H 12 V 8 Q 12,10 9.5,11",
-            "divider" => "M 1.5,7 H 12.5 M 5,2 H 9 M 5,12 H 9",
-            "code" => "M 4,4 L 1,7 L 4,10 M 10,4 L 13,7 L 10,10 M 8,2 L 6,12",
-            "table" => "M 1,2 H 13 V 12 H 1 Z M 1,5.5 H 13 M 1,9 H 13 M 5,5.5 V 12 M 9,5.5 V 12",
-            "scroll-here" => "M 7,1 V 13 M 1,7 H 13 M 11,7 A 4,4 0 1 1 3,7 A 4,4 0 1 1 11,7",
-            "scroll-top" => "M 2,1.5 H 12 M 7,12.5 V 4 M 3,8 L 7,4 L 11,8",
-            "page-up" => "M 2,7 L 7,2 L 12,7 M 2,12 L 7,7 L 12,12",
-            "export" => "M 2,8 V 12 H 12 V 8 M 7,9 V 1.5 M 4,4.5 L 7,1.5 L 10,4.5",
-            _ => throw new ArgumentOutOfRangeException(nameof(icon))
-        };
 
     public static TextBox Input(string label, string text = "")
     {

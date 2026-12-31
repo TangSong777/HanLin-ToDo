@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
+using HanLin.Base;
 
 namespace HanLin.ToDo;
 
@@ -39,11 +40,10 @@ internal static class NoteFonts
 
 internal sealed record NoteTheme
 {
-    public const int DefaultWidth = 236;
-    public const int DefaultHeight = 411;
-    public const int DefaultTextSize = 14;
-    public const int DefaultLineGap = 4;
-    public const int MaximumLineGap = 16;
+    public const int DefaultWidth = Metrics.SizeNoteW;
+    public const int DefaultHeight = Metrics.SizeNoteH;
+    public const int DefaultTextSize = Metrics.SettingsSizeDefault;
+    public const int DefaultLineGap = Metrics.SettingsLineGapDefault;
     public const int DefaultRowPadding = 6;
     public const int MinimumScale = 75;
     public const int MaximumScale = 160;
@@ -58,7 +58,7 @@ internal sealed record NoteTheme
     public NoteTitleFont TitleFont { get; init; } = NoteTitleFont.YueHei;
     public int Size { get; init; } = DefaultTextSize;
     public int LineGap { get; init; } = DefaultLineGap;
-    public int ParagraphGap { get; init; } = 6;
+    public int ParagraphGap { get; init; } = Metrics.SettingsParagraphGapDefault;
     public int Radius { get; init; } = 8;
     public int Padding { get; init; } = DefaultRowPadding;
     public int Width { get; init; } = DefaultWidth;
@@ -85,9 +85,9 @@ internal sealed record NoteTheme
                 NoteTitleFont.SimSun => NoteTitleFont.SimSun,
                 _ => NoteTitleFont.YueHei
             },
-            Size = Math.Clamp(Size, 13, 22),
-            LineGap = Math.Clamp(LineGap, 0, MaximumLineGap),
-            ParagraphGap = Math.Clamp(ParagraphGap, 0, MaximumLineGap),
+            Size = Math.Clamp(Size, Metrics.SettingsSizeMin, Metrics.SettingsSizeMax),
+            LineGap = Math.Clamp(LineGap, Metrics.SettingsLineGapMin, Metrics.SettingsLineGapMax),
+            ParagraphGap = Math.Clamp(ParagraphGap, Metrics.SettingsParagraphGapMin, Metrics.SettingsParagraphGapMax),
             Radius = Math.Clamp(Radius, 0, 24),
             Padding = Math.Clamp(Padding, 2, 14),
             Scale = Math.Clamp(Scale, MinimumScale, MaximumScale)

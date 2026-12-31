@@ -7,14 +7,15 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Threading;
+using HanLin.Base;
 
 namespace HanLin.ToDo;
 
 internal abstract class DesktopNoteView : Border
 {
-    public const int ShadowMargin = 9;
-    public const int ResizeBand = 7;
-    protected const int BarHeight = 42;
+    public const int ShadowMargin = Metrics.SizeShadow;
+    public const int ResizeBand = Metrics.SizeGrip;
+    protected const int BarHeight = Metrics.SizeNoteBar;
     protected NoteTypography TypeSizes { get; private set; } = new(NoteTheme.DefaultTextSize, 100, 1);
     private readonly Action updateHeader;
     protected static readonly Thickness BarMargin = new(10, 0, 8, 0);
@@ -79,7 +80,7 @@ internal abstract class DesktopNoteView : Border
         header.Children.Add(more);
         updateHeader = () =>
         {
-            bool compact = header.ActualWidth < 30 * HeaderActions.Children.Count +
+            bool compact = header.ActualWidth < Metrics.SizeCompact * HeaderActions.Children.Count +
                 TypeSizes.Caption * (caption is TextBox ? 4 : 2) + 16;
             HeaderActions.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
             more.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
@@ -213,7 +214,6 @@ internal abstract class DesktopNoteView : Border
     {
         var menu = new ContextMenu { Style = (Style)Application.Current.FindResource("SoftMenu") };
         var more = Ui.Button("更多操作", () => menu.IsOpen = true, "dots");
-        more.Width = 26;
         more.Visibility = Visibility.Collapsed;
         menu.PlacementTarget = more;
         menu.Placement = PlacementMode.Bottom;

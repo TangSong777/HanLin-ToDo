@@ -2,6 +2,7 @@ using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using HanLin.Base;
 
 namespace HanLin.ToDo;
 
@@ -47,16 +48,7 @@ internal readonly record struct NoteTypography(int Size, int Scale, double Dpi)
     public NoteHeading Heading(string level)
     {
         // HanLin-Base document sizes use the window scale independently of body preferences.
-        var (size, height) = level switch
-        {
-            "h1" => (28, 38),
-            "h2" => (25, 35),
-            "h3" => (22, 32),
-            "h4" => (20, 30),
-            "h5" => (18, 28),
-            "h6" => (16, 26),
-            _ => throw new ArgumentOutOfRangeException(nameof(level))
-        };
+        var (size, height) = NoteResources.Heading(level);
         double em = At(Points(size));
         double line = At(Points(height));
         var face = Ui.Resolve(NoteFonts.SourceHanSans);
