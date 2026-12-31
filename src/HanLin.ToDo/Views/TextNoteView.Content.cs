@@ -209,22 +209,22 @@ internal sealed partial class TextNoteView
     }
 
     // A layout pass can replace the Image element while the same attachment is still visible.
-    // Share only the frozen bitmap. Off-screen thumbnails can be collected independently.
-    private readonly ConditionalWeakTable<byte[], WeakReference<BitmapImage>> thumbnails = new();
+    // Share only the frozen bitmap. The source stays full resolution and the Image
+    // element performs the responsive fit inside the current text viewport.
+    private readonly ConditionalWeakTable<byte[], WeakReference<BitmapImage>> bitmaps = new();
 
-    private BitmapImage Thumbnail(byte[] bytes)
+    private BitmapImage Bitmap(byte[] bytes)
     {
-        if (thumbnails.TryGetValue(bytes, out var cached) && cached.TryGetTarget(out var bitmap))
+        if (bitmaps.TryGetValue(bytes, out var cached) && cached.TryGetTarget(out var bitmap))
             return bitmap;
         using var stream = new MemoryStream(bytes, writable: false);
         var source = new BitmapImage();
         source.BeginInit();
         source.StreamSource = stream;
         source.CacheOption = BitmapCacheOption.OnLoad;
-        source.DecodePixelWidth = 480;
         source.EndInit();
         source.Freeze();
-        thumbnails.AddOrUpdate(bytes, new(source));
+        bitmaps.AddOrUpdate(bytes, new(source));
         return source;
     }
 
@@ -232,9 +232,18 @@ internal sealed partial class TextNoteView
     {
         var image = new Image
         {
-            Source = Thumbnail(part.Image!), Tag = part, MaxWidth = 220, MaxHeight = 150,
-            Stretch = Stretch.Uniform, Cursor = Cursors.Hand, ToolTip = part.Text
+            Source = Bitmap(part.Image!), Tag = part,
+            Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left,
+            Cursor = Cursors.Hand, ToolTip = part.Text
         };
+        // Keep the original aspect ratio and let the available editor width be
+        // the only upper bound. The binding updates when the sticky note is
+        // resized, so a large image never remains a fixed thumbnail or overflows
+        // the text viewport.
+        image.SetBinding(FrameworkElement.MaxWidthProperty, new System.Windows.Data.Binding(nameof(ActualWidth))
+        {
+            Source = editor.TextArea.TextView
+        });
         image.AutomationName(part.Text);
         return image;
     }
