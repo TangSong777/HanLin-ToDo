@@ -85,6 +85,7 @@ internal sealed class NoteMarkup
     private readonly Dictionary<int, List<Mark>> marks = new();
     private readonly List<(int Start, int TextStart, int TextEnd, int End)> wrappers = [];
     internal IEnumerable<(int Start, int TextStart, int TextEnd, int End)> Formatting => wrappers;
+    internal List<(int Start, int End)> Strong { get; } = [];
     private readonly HashSet<int> codeLines = [];
     internal sealed record Row(Table Table, TableRow? Data, int Columns);
     internal Dictionary<int, Row> Tables { get; } = new();
@@ -179,6 +180,8 @@ internal sealed class NoteMarkup
                     break;
                 case EmphasisInline emphasis:
                     int count = emphasis.DelimiterCount;
+                    if (count == 2 && emphasis.DelimiterChar is '*' or '_')
+                        Strong.Add((start, end));
                     wrappers.Add((start, start + count, end - count, end));
                     Add(start, end, emphasis.DelimiterChar switch
                     {

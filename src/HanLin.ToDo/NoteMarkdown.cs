@@ -61,6 +61,16 @@ internal static class NoteMarkdown
             }
         }
 
+        // A single boxed expression copied as plain TeX has no Markdown
+        // delimiters. Leave prose, examples, indented code and prices alone.
+        if (text.StartsWith(@"\boxed", StringComparison.Ordinal) &&
+            NoteTex.TryPrepare(text.TrimEnd(), out var tex) && tex.SingleBox)
+        {
+            var body = text.TrimEnd();
+            text = body.AsSpan().ContainsAny('\r', '\n')
+                ? "\\[\n" + body + "\n\\]" : @"\[" + body + @"\]";
+        }
+
         // TeX and code are verbatim. Keep their internal alignment, whitespace
         // and escaped commands out of the prose cleanup pass.
         var mathLines = new HashSet<int>();

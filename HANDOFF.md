@@ -53,8 +53,8 @@ HanLin-ToDo 是嵌在 Windows 桌面上的 Markdown 待办清单，核心诉求�
 | 托盘菜单 | 左键或右键显隐命令更新 `settings.json` 的 `WindowsVisible`，缺省显示。同一轮消息队列内的显隐请求合并后应用，单窗操作与退出先处理已排队的切换。单张便签的 `Visible` 独立保存。重复启动和桌面重建沿用全局选择。右键菜单按屏幕 DPI 排版 |
 | 任务管理 | 通过自绘右键菜单编辑、管理附件、复制或删除任务，支持手动拖动排序、搜索、批量删除、回收站及 Markdown 导出 |
 | 文本便签与组合 | `Ctrl+Alt+Y` 新建独立便签。窗口支持边缘磁吸、矩形扫选、接缝分配和布局撤销重做。正文左侧边缘命中优先于编辑器，解锁后可直接拖拽调整宽度 |
-| 块编辑与公式 | `MarkdownEditorCore` 统一行前缀。`TextNoteEditor.Commands` 处理编辑动作和可见字符边界。`TextNoteEditor.Selection` 负责正文与纸面空白区的预览事件、捕获和选区。表格导航走 `TextNoteEditor.Tables`，活动单元格保留 WPF 编辑上下文。每次变更需验证撤销、输入法、窄窗、整选和重开 |
-| 渲染与兼容 | `NoteFormula` 以等长占位保护 TeX，`NoteMarkup` 记录原文区间，`TextNoteEditor.Math` 用 WpfMath 绘制与编辑。以 `TextNoteContentCodec` 的 JSON 正文及块 ID 为准，严禁将占位字符写入文件。源码模式应保留 Markdown、附件与公式分隔符。控件不加载网页脚本或访问远端公式服务 |
+| 块编辑与公式 | `MarkdownEditorCore` 统一行前缀。`TextNoteEditor.Commands` 处理编辑动作和可见字符边界。`NoteBold` 按 `NoteMarkup.Strong` 记录的粗体区间统一切换选区字重，只改标记。表格在 `NoteTableCell.OnCommand` 处理混合字重。回归需覆盖首尾粗体、跨行、反选、原选区再次切换与撤销。`TextNoteEditor.Selection` 负责正文与纸面空白区的预览事件、捕获和选区。表格导航走 `TextNoteEditor.Tables`，活动单元格保留 WPF 编辑上下文。每次变更需验证撤销、输入法、窄窗、整选和重开 |
+| 渲染与兼容 | `NoteFormula` 以等长占位保护 TeX，`NoteMarkup` 记录原文区间，`TextNoteEditor.Math` 用 WpfMath 绘制与编辑。`NoteTex` 为 `\boxed` 取得子式的布局矩形并按主题描边，转换只发生在绘制时。粘贴时要验证带框公式、原始分隔符、表格与代码示例。以 `TextNoteContentCodec` 的 JSON 正文及块 ID 为准，严禁将占位字符写入文件。源码模式应保留 Markdown、附件与公式分隔符。控件不加载网页脚本或访问远端公式服务 |
 | 编辑与列表性能 | 2.2.1 对单行编辑按解析结果更新受影响的可见行，表格复用文字宽度并同步整列。待办复用内容相同的普通行并重新绑定文件偏移。工作区共享反向链接索引，便签通过原子替换流式保存 JSON |
 | 撤销删除 | 左下角显示小字圆角提示，底色随主题变化，5 秒后自动收起 |
 | 拖动排序 | 三点手柄使用手形光标。拖动时任务预览跟随鼠标，相邻任务平滑让位，拖到清单边缘可滚动 |

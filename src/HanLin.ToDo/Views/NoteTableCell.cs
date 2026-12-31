@@ -218,7 +218,7 @@ internal sealed class NoteTableCell : RichTextBox
                 string text = run.Text;
                 // Convert complete formulas before escaping the cell for a pipe
                 // table. Otherwise the cell serializer doubles TeX backslashes.
-                if (text.Contains('$') || text.Contains(@"\)"))
+                if (text.Contains('$') || text.Contains(@"\)") || text.Contains(@"\]"))
                 {
                     var math = new NoteMarkup(new TextDocument(text)).Formulas;
                     foreach (var item in math.AsEnumerable().Reverse())
@@ -263,6 +263,16 @@ internal sealed class NoteTableCell : RichTextBox
 
     private void OnCommand(object sender, ExecutedRoutedEventArgs args)
     {
+        if (args.Command == EditingCommands.ToggleBold && !IsReadOnly && !Selection.IsEmpty)
+        {
+            // Native ToggleBold follows the first character. A mixed range
+            // returns UnsetValue and should be made uniformly bold first.
+            args.Handled = true;
+            bool remove = Selection.GetPropertyValue(TextElement.FontWeightProperty) is FontWeight value &&
+                value >= FontWeights.Bold;
+            Selection.ApplyPropertyValue(TextElement.FontWeightProperty, remove ? FontWeight : FontWeights.Bold);
+            return;
+        }
         if (args.Command == ApplicationCommands.Paste && !IsReadOnly)
         {
             try

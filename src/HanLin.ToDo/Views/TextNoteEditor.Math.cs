@@ -53,27 +53,20 @@ internal sealed partial class TextNoteEditor
     private DrawingImage? Typeset(string body, bool display, double size)
     {
         if (body.Length is 0 or > 4096) return null;
-        // Bound parser recursion on incomplete or deeply nested pasted input.
-        int depth = 0, commands = 0;
-        foreach (char c in body)
-        {
-            if (c == '{' && ++depth > 48) return null;
-            if (c == '}' && --depth < 0) return null;
-            if (c == '\\' && ++commands > 192) return null;
-        }
-        if (depth != 0) return null;
         var ink = (SolidColorBrush)FindResource("NoteTextBrush");
         var key = (body, display, size, ink.Color);
         if (mathImages.TryGetValue(key, out var hit)) return hit;
         DrawingImage? image = null;
         try
         {
-            var parsed = WpfTeXFormulaParser.Instance.Parse(body.ReplaceLineEndings(" "));
+            if (!NoteTex.TryPrepare(body, out var tex)) return null;
+            var parsed = WpfTeXFormulaParser.Instance.Parse(tex.Body);
             var env = WpfTeXEnvironment.Create(display ? TexStyle.Display : TexStyle.Text,
                 size, "Microsoft YaHei", new SolidColorBrush(ink.Color));
             var drawing = new DrawingGroup();
             using (var dc = drawing.Open()) parsed.RenderTo(dc, env, size);
-            if (drawing.Bounds is { Width: > 0 and < 40000, Height: > 0 and < 8000 })
+            if (tex.Finish(drawing, ink.Color, size) &&
+                drawing.Bounds is { Width: > 0 and < 40000, Height: > 0 and < 8000 })
             {
                 image = new DrawingImage(drawing);
                 image.Freeze();

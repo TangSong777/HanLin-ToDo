@@ -85,12 +85,25 @@ internal sealed partial class TextNoteEditor
             TextArea.Focus();
             return;
         }
-        if (!SourceMode)
+        bool bold = left == "**" && right == "**";
+        if (bold || !SourceMode)
         {
             ExpandLinks(ref start, ref end);
             ExpandFormulas(ref start, ref end);
-            if (Markup.Formulas.Any(f => f.Start < end && f.End > start)) return;
             if (left != "`" && (IsCodeAt(start) || IsCodeAt(end))) return;
+        }
+        if (bold)
+        {
+            if (NoteBold.Toggle(doc, Markup, start, end, CanFormat) is { } selection)
+            {
+                SelectRange(backwards ? selection.End : selection.Start, backwards ? selection.Start : selection.End);
+                TextArea.Focus();
+            }
+            return;
+        }
+        if (!SourceMode)
+        {
+            if (Markup.Formulas.Any(f => f.Start < end && f.End > start)) return;
             if (TryEditInlineBoundary(start, end, left, right, backwards)) return;
         }
         // Work on the content of each line, leaving list indentation and block syntax intact.
