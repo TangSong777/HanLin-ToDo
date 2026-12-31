@@ -73,7 +73,7 @@ internal static class NoteTableView
         TextOptions.SetTextFormattingMode(label, TextOptions.GetTextFormattingMode(editor));
         foreach (var row in table.OfType<TableRow>())
         {
-            label.FontWeight = Weight(row, editor);
+            label.FontWeight = Weight(row);
             for (int i = 0; i < row.Count; i++)
             {
                 if (row[i] is not TableCell cell || cell.Count == 0) continue;
@@ -96,8 +96,8 @@ internal static class NoteTableView
         return widths;
     }
 
-    private static FontWeight Weight(TableRow row, TextNoteEditor editor) =>
-        row.IsHeader && !editor.UsesYueHei ? FontWeights.SemiBold : FontWeights.Normal;
+    private static FontWeight Weight(TableRow row) =>
+        row.IsHeader ? FontWeights.SemiBold : FontWeights.Normal;
 
     private static void Fill(InlineCollection target, TableRow row, int column, TextNoteEditor editor)
     {
@@ -170,7 +170,7 @@ internal static class NoteTableView
                 }
             };
             Fill(paragraph.Inlines, row, i, editor);
-            var input = new NoteTableCell(editor, line, i, paragraph, Weight(row, editor));
+            var input = new NoteTableCell(editor, line, i, paragraph, Weight(row));
             var border = new Border
             {
                 Child = input,

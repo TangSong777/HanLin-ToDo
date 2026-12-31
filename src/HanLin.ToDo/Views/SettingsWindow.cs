@@ -38,8 +38,8 @@ internal sealed class SettingsWindow : TrayWindow
     private int displayedWidth;
     private int displayedHeight;
     private int displayedScale;
-    internal int? PreviewGap { get; private set; }
-    internal event Action<int?>? LineGapChanged;
+    internal NoteSpacing? PreviewSpacing { get; private set; }
+    internal event Action<NoteSpacing?>? SpacingChanged;
 
     public SettingsWindow(NotePreferences preferences, bool startWithWindows, string currentDirectory, string? defaultDirectory,
         Action openTasks, Action openFolder, Func<NotePreferences, bool, string, string?> save,
@@ -115,28 +115,35 @@ internal sealed class SettingsWindow : TrayWindow
         var typefaces = TwoColumns();
         string yueHei = Ui.HasYueHei ? "悦黑常规体" : "悦黑常规体（本机未安装）";
         string hanSans = Ui.HasSourceHanSans ? "思源黑体" : "思源黑体（本机未安装）";
-        font = AddFont(typefaces, "正文字体", FontIndex(theme.Font), 0, "微软雅黑", "宋体", yueHei, hanSans);
-        titleFont = AddFont(typefaces, "标题字体", TitleIndex(theme.TitleFont), 2, "微软雅黑", "宋体", yueHei, hanSans);
+        font = AddFont(typefaces, "清单字体", FontIndex(theme.Font), 0, "微软雅黑", "宋体", yueHei, hanSans);
+        titleFont = AddFont(typefaces, "标题栏字体", TitleIndex(theme.TitleFont), 2, "微软雅黑", "宋体", yueHei, hanSans);
         typography.Children.Add(typefaces);
         size = Scale(typography, "正文字号", theme.Size, 13, 22, " 磅", format: NoteTypography.Points);
-        var gap = Scale(typography, "便签行距", theme.LineGap, 0, NoteTheme.MaximumLineGap, " px");
-        var sample = Ui.Text("今天的阅读笔记\n把想法记下来，留给明天。", brush: "InkBrush");
-        sample.Margin = new Thickness(80, 4, 0, 3);
+        var gap = Scale(typography, "段内行距", theme.LineGap, 0, NoteTheme.MaximumLineGap, " px");
+        var paragraphGap = Scale(typography, "段落间距", theme.ParagraphGap, 0, NoteTheme.MaximumLineGap, " px");
+        gap.ToolTip = "自动折行或按 Shift+Enter 换行时的额外行距";
+        paragraphGap.ToolTip = "按 Enter 新起一段时，在段内行距上增加的留白";
+        var sample = Ui.Text("窗前有一棵树，四季常青。\n阳光透过树叶，落在书页上。", brush: "InkBrush");
+        var nextParagraph = Ui.Text("新的一天。 A new day.", brush: "InkBrush");
+        sample.Margin = new Thickness(80, 4, 0, 0);
         typography.Children.Add(sample);
+        typography.Children.Add(nextParagraph);
         void UpdateSample()
         {
-            sample.FontFamily = TextNoteEditor.CreateReadingFont(Ui.Resolve(SelectedBodyFont), (int)size.Value, (int)gap.Value);
-            sample.FontSize = size.Value;
+            sample.FontFamily = nextParagraph.FontFamily = NoteTypography.ReadingFont((int)size.Value, (int)gap.Value);
+            sample.FontSize = nextParagraph.FontSize = size.Value;
+            nextParagraph.Margin = new Thickness(80, paragraphGap.Value, 0, 3);
         }
         UpdateSample();
-        font.SelectionChanged += UpdateSample;
         size.ValueChanged += (_, _) => UpdateSample();
-        gap.ValueChanged += (_, _) =>
+        gap.ValueChanged += UpdateSpacing;
+        paragraphGap.ValueChanged += UpdateSpacing;
+        void UpdateSpacing(object sender, RoutedPropertyChangedEventArgs<double> args)
         {
             UpdateSample();
-            PreviewGap = (int)gap.Value;
-            LineGapChanged?.Invoke(PreviewGap);
-        };
+            PreviewSpacing = new NoteSpacing((int)gap.Value, (int)paragraphGap.Value);
+            SpacingChanged?.Invoke(PreviewSpacing);
+        }
         radius = Scale(typography, "圆角", theme.Radius, 0, 24, " px");
         padding = Scale(typography, "清单行留白", theme.Padding, 2, 14, " px");
 
@@ -238,6 +245,7 @@ internal sealed class SettingsWindow : TrayWindow
                 ColorMode = (NoteColorMode)colorMode.SelectedIndex,
                 Font = SelectedBodyFont,
                 LineGap = (int)gap.Value,
+                ParagraphGap = (int)paragraphGap.Value,
                 TitleFont = titleFont.SelectedIndex switch
                 {
                     1 => NoteTitleFont.SimSun,

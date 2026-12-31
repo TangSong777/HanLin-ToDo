@@ -6,6 +6,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using ICSharpCode.AvalonEdit.Folding;
+using ICSharpCode.AvalonEdit.Rendering;
 using Markdig.Syntax.Inlines;
 
 namespace HanLin.ToDo;
@@ -92,7 +93,13 @@ internal sealed partial class TextNoteEditor
                 folds.RemoveFolding(fold);
         TextArea.Focus();
         Select(block.Start, highlight ? block.Length : 0);
-        ScrollToLine(block.First);
+        // Near the end AvalonEdit must measure a full viewport of preceding rows.
+        // Otherwise its initial estimate omits paragraph gaps and can hide the target.
+        var view = TextArea.TextView;
+        if (view.DocumentHeight - view.GetVisualTopByDocumentLine(block.First) < view.ActualHeight / 2)
+            ScrollTo(block.First, 1, VisualYPosition.LineBottom, view.ActualHeight, 0);
+        else
+            ScrollToLine(block.First);
     }
 
     internal void Follow(NoteTarget target)
@@ -109,14 +116,15 @@ internal sealed partial class TextNoteEditor
         catch (System.Runtime.InteropServices.ExternalException) { report("剪贴板正忙"); }
     }
 
-    private FrameworkElement ReferenceView(LinkInline link)
+    private FrameworkElement ReferenceView(LinkInline link, NoteHeading? heading)
     {
         NoteTarget.TryParse(link.Url, out var target);
         string fallback = NoteLink.Label(link);
-        return ReferenceView(target, link.Url!, fallback, Document.GetText(link.Span.Start, link.Span.Length), link.Span.Start);
+        return ReferenceView(target, link.Url!, fallback, Document.GetText(link.Span.Start, link.Span.Length), link.Span.Start, heading);
     }
 
-    internal FrameworkElement ReferenceView(NoteTarget target, string url, string fallback, string source, int start = -1)
+    internal FrameworkElement ReferenceView(NoteTarget target, string url, string fallback, string source, int start = -1,
+        NoteHeading? heading = null)
     {
         var result = Workspace.Resolve(target);
         bool embed = url.EndsWith("?embed", StringComparison.Ordinal);
@@ -124,12 +132,14 @@ internal sealed partial class TextNoteEditor
         var text = Ui.Text(result == null ? label + "（失效）" : label, start < 0 ? Typography.Secondary : FontSize,
             result == null ? "MutedBrush" : "NoteLinkBrush");
         text.FontFamily = FontFamily;
+        heading?.Apply(text);
         text.TextTrimming = TextTrimming.CharacterEllipsis;
         var panel = new StackPanel { Children = { text } };
         if (embed && result != null)
         {
             // Only the target's plain text is expanded, even for cyclic references.
             var preview = Ui.Text(result.Preview, Typography.Secondary, "NoteTextBrush");
+            preview.FontFamily = FontFamily;
             preview.TextWrapping = TextWrapping.Wrap;
             panel.Children.Add(preview);
         }
@@ -153,7 +163,7 @@ internal sealed partial class TextNoteEditor
             };
             return box;
         }
-        if (!embed) TextBlock.SetBaselineOffset(box, TextArea.TextView.DefaultBaseline);
+        if (!embed) TextBlock.SetBaselineOffset(box, heading?.Baseline ?? TextArea.TextView.DefaultBaseline);
         OnClick(box, () => Follow(target));
         box.ContextMenuOpening += (_, args) =>
         {

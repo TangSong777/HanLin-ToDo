@@ -440,11 +440,11 @@ public partial class App : Application
                 settingsWindow = new SettingsWindow(preferences, startup.Command is not null,
                     Path.GetDirectoryName(tasks.Path)!, taskLocation.CanChoose ? taskLocation.DefaultDirectory : null,
                     OpenTaskFile, OpenDataFolder, ApplySettings, CleanUnusedAttachments, screen);
-                settingsWindow.LineGapChanged += PreviewLineGap;
+                settingsWindow.SpacingChanged += PreviewSpacing;
                 settingsWindow.Closed += (_, _) =>
                 {
                     settingsWindow = null;
-                    PreviewLineGap(null);
+                    PreviewSpacing(null);
                 };
                 settingsWindow.Show();
             }
@@ -458,10 +458,10 @@ public partial class App : Application
         settingsWindow?.Activate();
     }
 
-    private void PreviewLineGap(int? gap)
+    private void PreviewSpacing(NoteSpacing? spacing)
     {
         foreach (var textNote in textNotes.Values)
-            textNote.EditorView.PreviewLineGap(preferences.Theme, gap);
+            textNote.EditorView.PreviewSpacing(preferences.Theme, spacing);
     }
 
     private string? ApplySettings(NotePreferences draft, bool startWithWindows, string requestedDirectory)

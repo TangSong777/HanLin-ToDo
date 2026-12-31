@@ -69,7 +69,7 @@ public partial class App
             };
             textNote.ArchiveRequested += () => ArchiveTextNote(id);
             textNote.ColorModeRequested += ChangeColorMode;
-            textNote.EditorView.PreviewLineGap(preferences.Theme, settingsWindow?.PreviewGap);
+            textNote.EditorView.PreviewSpacing(preferences.Theme, settingsWindow?.PreviewSpacing);
             textNotes.Add(id, textNote);
             return textNote;
         }

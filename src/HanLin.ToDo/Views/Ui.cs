@@ -66,7 +66,6 @@ internal static partial class Ui
         Fonts.SystemFontFamilies.Any(family => family.Source == NoteFonts.SourceHanSans);
 
     public static bool HasYueHei => YueHei.Value is not null;
-    public static bool IsYueHei(FontFamily family) => family == YueHei.Value;
 
     public static FontFamily Resolve(string font) => font switch
     {
@@ -139,8 +138,7 @@ internal static partial class Ui
         resources["NoteInlineBrush"] = Brush(Color.FromArgb(36, accent.R, accent.G, accent.B));
         resources["AccentInkBrush"] = Brush(ContrastInk(accent));
         resources["InkBrush"] = Brush(ink);
-        resources["NoteTextBrush"] = theme.Font == NoteFonts.SourceHanSans && !SystemParameters.HighContrast && (dark || pale)
-            ? Brush(ColorFrom(dark ? "#EBEBEB" : "#252931")) : resources["InkBrush"];
+        resources["NoteTextBrush"] = resources["InkBrush"];
         resources["MutedBrush"] = Brush(Shade("#B5A49C", pale ? ColorFrom("#736460") : ink));
         resources["CheckBrush"] = Brush(Shade("#B5A49C", pale ? ColorFrom("#8F7C76") : ink));
         resources["OverdueBrush"] = Brush(dark ? ColorFrom("#FDAFAB") : pale ? ColorFrom("#93444D") : ink);

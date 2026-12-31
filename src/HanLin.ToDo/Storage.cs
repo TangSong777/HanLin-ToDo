@@ -58,6 +58,7 @@ internal sealed record NoteTheme
     public NoteTitleFont TitleFont { get; init; } = NoteTitleFont.YueHei;
     public int Size { get; init; } = DefaultTextSize;
     public int LineGap { get; init; } = DefaultLineGap;
+    public int ParagraphGap { get; init; } = 6;
     public int Radius { get; init; } = 8;
     public int Padding { get; init; } = DefaultRowPadding;
     public int Width { get; init; } = DefaultWidth;
@@ -86,6 +87,7 @@ internal sealed record NoteTheme
             },
             Size = Math.Clamp(Size, 13, 22),
             LineGap = Math.Clamp(LineGap, 0, MaximumLineGap),
+            ParagraphGap = Math.Clamp(ParagraphGap, 0, MaximumLineGap),
             Radius = Math.Clamp(Radius, 0, 24),
             Padding = Math.Clamp(Padding, 2, 14),
             Scale = Math.Clamp(Scale, MinimumScale, MaximumScale)

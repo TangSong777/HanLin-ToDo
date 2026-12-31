@@ -24,3 +24,5 @@
 - 2026-12-31 · 图片粘贴与本地预览 · `NoteImage`、`NoteLink`、`NoteMarkdown`、`NoteMarkup`、`TextNoteContentCodec` 和 `Views/TextNote*.cs` 支持粘贴截图、内嵌图片往返、拖放与本机 Markdown 图片预览。保留附件原图和文件链接，按路径合并后台读取，失效链接可继续操作。限制单图 20 MB、预览长边 4096 像素。更新 README 和 HANDOFF。隔离 WPF 图片 59 项、编辑与窗口回归 769 项通过，覆盖桌面便签连续缩放、撤销、整选、代码围栏和损坏图片。
 - 2026-12-31 · 图片拖动 · `Views/TextNoteEditor.Images.cs`、编辑器和选择逻辑支持便签内拖动图片。独占块携带标识移动，行内保留原文和附件。显示缩略图和落点线，边缘自动滚动，支持 Esc 取消与单次撤销。隔离回归覆盖原图、链接、重复图片、结构化内容、保存重开和捕获中断，图片输入 59 项通过。
 - 2026-12-31 · 右键菜单 · `Views/Ui.Menus.cs`、`Ui.cs`、`Menus.xaml` 与待办、文本便签、表格等视图统一操作图标，分列显示快捷键和选中状态。补齐普通输入框、滚动条、窄窗和块操作图标。更新 README 与 HANDOFF。图片移动和菜单专项两轮各 103 项通过，每轮覆盖 185 个菜单项实例，既有编辑与窗口检查 769 项通过。
+- 2026-12-31 · 便签排版 · `NoteTypography`、`TextNoteEditor` 及其 Headings、Blocks 分部按系列网页样式设置六级标题，使用思源黑体字形轮廓改善锯齿。正文使用宋体和 Times New Roman。`Ui`、`NoteTableView` 同步正文样式。100% 下逐级核对 Chrome 和 WPF 的字号、行高、基线及实际字重，验证选区、滚动、折叠、软换行和深浅主题。
+- 2026-12-31 · 段落间距 · `Storage`、`SettingsWindow`、`FontPicker`、`App`、`TextNoteView` 和 `TextNoteEditor.Spacing` 分开段内和段间留白。旧设置沿用段内行距，正文新段默认增加 6 px，设置支持实时预览、取消和保存。修正文末块跳转。更新 README 和 HANDOFF。两项改动共通过 223 项排版检查、769 项编辑和窗口回归、59 项图片输入和 103 项拖放与菜单检查。

@@ -19,7 +19,7 @@ internal sealed partial class TextNoteView : DesktopNoteView
     private readonly TextBlock notice = Label("", 12, "OverdueBrush");
     private readonly TextBox titleInput;
     private bool committingTitle;
-    private int? previewGap;
+    private NoteSpacing? previewSpacing;
 
     public event Action? CloseRequested;
     public event Action? Edited;
@@ -177,14 +177,15 @@ internal sealed partial class TextNoteView : DesktopNoteView
         RefreshTypography(preferences.Theme);
     }
 
-    internal void PreviewLineGap(NoteTheme theme, int? gap)
+    internal void PreviewSpacing(NoteTheme theme, NoteSpacing? spacing)
     {
-        if (previewGap == gap) return;
-        previewGap = gap;
+        if (previewSpacing == spacing) return;
+        previewSpacing = spacing;
         RefreshTypography(theme);
     }
 
-    protected override void RefreshTypography(NoteTheme theme) => editor.ApplyTypography(theme, TypeSizes, previewGap);
+    protected override void RefreshTypography(NoteTheme theme) =>
+        editor.ApplyTypography(TypeSizes, previewSpacing ?? new NoteSpacing(theme.LineGap, theme.ParagraphGap));
 
     private void SetTitle(string text)
     {

@@ -15,51 +15,36 @@ using ICSharpCode.AvalonEdit.Document;
 using System.Diagnostics;
 using System.ComponentModel;
 using ICSharpCode.AvalonEdit.Rendering;
+using TextBlock = System.Windows.Controls.TextBlock;
 
 namespace HanLin.ToDo;
 
 internal sealed partial class TextNoteEditor : TextEditor
 {
-    private string? bodyFont;
-    private int lineGap;
-    internal bool UsesYueHei { get; private set; }
-
-    internal static FontFamily CreateReadingFont(FontFamily face, int size, int gap)
-    {
-        // Express the extra leading in ems so headings and zoom follow the body.
-        double spacing = (face.Source == NoteFonts.SourceHanSans ? 26.0 / 16 : face.LineSpacing) + (double)gap / size;
-        var family = new FontFamily
-        {
-            LineSpacing = spacing,
-            Baseline = face.Baseline + (spacing - face.LineSpacing) / 2
-        };
-        family.FamilyMaps.Add(new FontFamilyMap
-        {
-            Unicode = "0020-007E,00A0-024F,1E00-1EFF",
-            Target = "Times New Roman"
-        });
-        family.FamilyMaps.Add(new FontFamilyMap { Target = face.Source });
-        return family;
-    }
-
+    private readonly Dictionary<string, NoteHeading> headings = new();
+    private NoteSpacing spacing;
     internal NoteTypography Typography { get; private set; }
 
-    internal void ApplyTypography(NoteTheme theme, NoteTypography typography, int? previewGap = null)
+    private NoteHeading Heading(string style)
+    {
+        if (!headings.TryGetValue(style, out var heading))
+            headings[style] = heading = Typography.Heading(style);
+        return heading;
+    }
+
+    internal void ApplyTypography(NoteTypography typography, NoteSpacing next)
     {
         ResizingRows.Clear();
-        int gap = previewGap ?? theme.LineGap;
-        if (bodyFont != theme.Font || Typography != typography) activeRow = null;
-        if (bodyFont != theme.Font || Typography.Size != typography.Size || lineGap != gap)
+        if (Typography != typography) activeRow = null;
+        if (Typography.Scale != typography.Scale || Typography.Dpi != typography.Dpi) headings.Clear();
+        if (Typography.Size != typography.Size || spacing.LineGap != next.LineGap)
         {
-            bodyFont = theme.Font;
-            lineGap = gap;
-            var face = Ui.Resolve(theme.Font);
-            UsesYueHei = Ui.IsYueHei(face);
-            FontFamily = CreateReadingFont(face, typography.Size, gap);
+            FontFamily = NoteTypography.ReadingFont(typography.Size, next.LineGap);
             if (activeRow != null)
                 foreach (var border in activeRow.Children.OfType<Border>())
                     if (border.Child is NoteTableCell cell) cell.FontFamily = FontFamily;
         }
+        spacing = next;
         Typography = typography;
         FontSize = typography.Body;
         FontWeight = FontWeights.Normal;
@@ -112,6 +97,7 @@ internal sealed partial class TextNoteEditor : TextEditor
         foreach (UIElement layer in TextArea.TextView.Layers)
             RenderOptions.SetClearTypeHint(layer, ClearTypeHint.Enabled);
         TextArea.TextView.ElementGenerators.Insert(0, new Objects(this));
+        TextArea.TextView.ElementGenerators.Insert(0, new ParagraphStarts(this));
         TextArea.TextView.LineTransformers.Add(new Colors(this));
         TextArea.TextView.QueryCursor += (_, args) =>
         {
@@ -143,8 +129,13 @@ internal sealed partial class TextNoteEditor : TextEditor
 
     private void SetupLayoutUpdates()
     {
-        TextArea.TextView.VisualLinesChanged += (_, _) => ResizingRows.Clear();
+        TextArea.TextView.VisualLinesChanged += (_, _) =>
+        {
+            ResizingRows.Clear();
+            RenderHeadings();
+        };
         NoteMarkup? previous = null;
+        bool wasBlank = false;
         int first = 0, last = 0, changed = 0, shift = 0, lineCount = 0;
         Document.UpdateStarted += (_, _) =>
         {
@@ -155,6 +146,11 @@ internal sealed partial class TextNoteEditor : TextEditor
             first = view.VisualLines[0].FirstDocumentLine.LineNumber;
             last = view.VisualLines[^1].LastDocumentLine.LineNumber;
             changed = 0;
+        };
+        Document.Changing += (_, change) =>
+        {
+            if (previous != null && spacing.ParagraphGap > 0)
+                wasBlank = IsBlank(Document.GetLineByOffset(change.Offset));
         };
         Document.Changed += (_, change) =>
         {
@@ -180,18 +176,28 @@ internal sealed partial class TextNoteEditor : TextEditor
             if (SourceMode) return;
             SyncMathLines();
             if (before != null && changed > 0)
-                RefreshFormatting(before, first, last, changed, shift);
+                RefreshFormatting(before, first, last, changed, shift, wasBlank);
             else TextArea.TextView.Redraw();
         };
     }
 
-    private void RefreshFormatting(NoteMarkup before, int first, int last, int changed, int shift)
+    private void RefreshFormatting(NoteMarkup before, int first, int last, int changed, int shift, bool wasBlank)
     {
         // AvalonEdit invalidates the edited line. The full parse still decides whether
         // distant lines changed (e.g. a closing fence, emphasis, or reference definition).
         var current = Markup;
-        if (before.IsPlainText && current.IsPlainText) return;
         var view = TextArea.TextView;
+        // An explicit blank line already separates the following paragraph.
+        var edited = Document.GetLineByNumber(changed);
+        if (spacing.ParagraphGap > 0 && IsBlank(edited) != wasBlank &&
+            edited.NextLine is { } following)
+            view.Redraw(following);
+        if (before.IsPlainText && current.IsPlainText) return;
+        if (before.Headings.GetValueOrDefault(changed) != current.Headings.GetValueOrDefault(changed))
+        {
+            for (int i = changed; i < Model.Keys.Length && Model.Keys[i].Continuation; i++)
+                view.Redraw(Document.GetLineByNumber(i + 1));
+        }
         var oldRow = before.Tables.GetValueOrDefault(changed);
         var newRow = current.Tables.GetValueOrDefault(changed);
         NoteMarkup.Row? editedTable = null;
@@ -221,7 +227,7 @@ internal sealed partial class TextNoteEditor : TextEditor
             mark.Style == "link" && mark.Link?.IsImage != true && offset >= mark.Start && offset < mark.End);
     }
 
-    internal System.Windows.Controls.TextBlock LinkLabel(string label, string target, Action activate)
+    internal TextBlock LinkLabel(string label, string target, Action activate)
     {
         var text = Ui.Text(label, FontSize, "NoteLinkBrush");
         text.FontFamily = FontFamily;
@@ -251,15 +257,15 @@ internal sealed partial class TextNoteEditor : TextEditor
         }
     }
 
-    private UIElement Marker(NoteMarkup.Mark mark)
+    private UIElement Marker(NoteMarkup.Mark mark, NoteHeading? heading)
     {
         if (mark.Symbol == null)
         {
             // Even a line consisting entirely of hidden delimiters must have
             // a normal baseline, otherwise its caret overlaps the previous row.
             var view = TextArea.TextView;
-            var spacer = new Border { Width = 0, Height = view.DefaultLineHeight };
-            System.Windows.Controls.TextBlock.SetBaselineOffset(spacer, view.DefaultBaseline);
+            var spacer = new Border { Width = 0, Height = heading?.Height ?? view.DefaultLineHeight };
+            TextBlock.SetBaselineOffset(spacer, heading?.Baseline ?? view.DefaultBaseline);
             return spacer;
         }
         var symbol = Ui.Text(mark.Symbol, FontSize, "MutedBrush");
@@ -299,8 +305,19 @@ internal sealed partial class TextNoteEditor : TextEditor
 
     private NoteMarkup Markup => markup ??= new NoteMarkup(Document);
 
-    private IEnumerable<NoteMarkup.Mark> LineMarks(DocumentLine line) =>
-        SourceMode ? [] : Markup.ForLine(line);
+    private string? ContinuedHeading(DocumentLine line) =>
+        Markup.Headings.Count > 0 && Model.Keys[line.LineNumber - 1].Continuation &&
+        Model.AtLine(line.LineNumber) is { Kind: BlockKind.Heading } block ? "h" + block.Level : null;
+
+    private IEnumerable<NoteMarkup.Mark> LineMarks(DocumentLine line)
+    {
+        if (SourceMode) return [];
+        var marks = Markup.ForLine(line);
+        // Shift+Enter keeps the block identity, even where Markdown sees a new paragraph.
+        if (ContinuedHeading(line) is { } style)
+            return marks.Prepend(new NoteMarkup.Mark(line.Offset, line.EndOffset, style));
+        return marks;
+    }
 
     private sealed class Colors(TextNoteEditor owner) : DocumentColorizingTransformer
     {
@@ -345,15 +362,10 @@ internal sealed partial class TextNoteEditor : TextEditor
                         case "marker":
                             props.SetForegroundBrush((Brush)owner.FindResource("MutedBrush"));
                             break;
-                        default:
-                            props.SetFontRenderingEmSize(owner.Typography.Heading(mark.Style));
-                            // SimSun has no bold face. Only explicit emphasis should synthesize bold.
-                            if (owner.bodyFont != NoteFonts.SimSun && !owner.UsesYueHei)
-                            {
-                                var weight = owner.bodyFont == NoteFonts.SourceHanSans && Ui.HasSourceHanSans
-                                    ? FontWeights.SemiBold : FontWeights.Bold;
-                                props.SetTypeface(new Typeface(face.FontFamily, face.Style, weight, face.Stretch));
-                            }
+                        case ['h', >= '1' and <= '6']:
+                            var heading = owner.Heading(mark.Style);
+                            props.SetFontRenderingEmSize(heading.Size);
+                            props.SetTypeface(heading.Typeface);
                             break;
                     }
                 });
@@ -388,11 +400,13 @@ internal sealed partial class TextNoteEditor : TextEditor
     private sealed class Objects(TextNoteEditor owner) : VisualLineElementGenerator
     {
         private readonly SortedDictionary<int, (int Length, Func<UIElement> Create)> objects = new();
+        private NoteHeading? heading;
         public override void StartGeneration(ITextRunConstructionContext context)
         {
             base.StartGeneration(context);
             objects.Clear();
             var line = context.VisualLine.FirstDocumentLine;
+            heading = null;
             if (!owner.SourceMode && owner.Markup.Tables.TryGetValue(line.LineNumber, out var table))
             {
                 objects[line.Offset] = (line.Length, () => NoteTableView.Create(table, owner, line));
@@ -417,19 +431,22 @@ internal sealed partial class TextNoteEditor : TextEditor
             {
                 objects[line.Offset + match.Index] = (match.Length, () =>
                 {
-                    var block = new System.Windows.Controls.TextBlock { FontSize = owner.FontSize };
+                    var block = new TextBlock { FontSize = owner.FontSize };
                     block.Inlines.Add(new EmojiInline { Text = match.Value, Foreground = Brushes.Black });
                     return block;
                 });
             }
-            foreach (var mark in owner.LineMarks(line))
+            var marks = owner.LineMarks(line);
+            foreach (var mark in marks)
             {
+                if (mark.Style is ['h', >= '1' and <= '6']) heading = owner.Heading(mark.Style);
                 if (mark.Style == "marker" && mark.End > mark.Start)
                 {
-                    objects[mark.Start] = (mark.End - mark.Start, () => owner.Marker(mark));
+                    objects[mark.Start] = (mark.End - mark.Start, () => owner.Marker(mark, heading));
                 }
             }
-            foreach (var mark in owner.LineMarks(line))
+            if (heading != null) owner.pendingHeadings.Add(context.VisualLine, heading);
+            foreach (var mark in marks)
             {
                 if (mark.Link is not { } link || link.Span.Length != mark.End - mark.Start) continue;
                 // One visual column for the entire link, including its hidden target.
@@ -448,7 +465,7 @@ internal sealed partial class TextNoteEditor : TextEditor
                     objects[mark.Start] = (link.Span.Length, () => owner.displayAttachment(part, owner.LinkEdit(link)));
                 }
                 else if (!link.IsImage && NoteTarget.TryParse(link.Url, out _))
-                    objects[mark.Start] = (link.Span.Length, () => owner.ReferenceView(link));
+                    objects[mark.Start] = (link.Span.Length, () => owner.ReferenceView(link, heading));
                 else if (!link.IsImage && !string.IsNullOrEmpty(link.Url))
                     objects[mark.Start] = (link.Span.Length, () => owner.WebLink(mark));
             }
@@ -468,6 +485,7 @@ internal sealed partial class TextNoteEditor : TextEditor
         {
             var item = objects[offset];
             var inline = item.Create();
+            if (inline is TextBlock text) heading?.Apply(text);
             RenderOptions.SetClearTypeHint(inline, ClearTypeHint.Enabled);
             return new InlineObjectElement(item.Length, inline);
         }

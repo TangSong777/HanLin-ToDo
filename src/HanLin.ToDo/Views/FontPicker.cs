@@ -19,7 +19,6 @@ internal sealed class FontPicker : Border
     private readonly string[] labels;
     private readonly FontFamily[] families;
     private int selectedIndex;
-    internal event Action? SelectionChanged;
     private DateTime closedAt = DateTime.MinValue;
 
     public FontPicker(string[] labels, FontFamily[] families, int index)
@@ -161,7 +160,6 @@ internal sealed class FontPicker : Border
             UpdateCaption();
             for (int i = 0; i < checks.Count; i++)
                 checks[i].Visibility = i == selectedIndex ? Visibility.Visible : Visibility.Collapsed;
-            SelectionChanged?.Invoke();
         }
     }
 
